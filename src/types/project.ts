@@ -432,6 +432,16 @@ export const SUPPORTED_CURRENCIES = [
   { code: 'SGD', symbol: 'S$', name: 'Singapore Dollar', decimals: 2 },
   { code: 'HKD', symbol: 'HK$', name: 'Hong Kong Dollar', decimals: 2 },
   { code: 'KRW', symbol: '₩', name: 'South Korean Won', decimals: 0 },
+  { code: 'CZK', symbol: 'Kč', name: 'Czech Koruna', decimals: 2 },
+  { code: 'HUF', symbol: 'Ft', name: 'Hungarian Forint', decimals: 0 },
+  { code: 'IDR', symbol: 'Rp', name: 'Indonesian Rupiah', decimals: 0 },
+  { code: 'ILS', symbol: '₪', name: 'Israeli New Shekel', decimals: 2 },
+  { code: 'ISK', symbol: 'kr', name: 'Icelandic Króna', decimals: 0 },
+  { code: 'MYR', symbol: 'RM', name: 'Malaysian Ringgit', decimals: 2 },
+  { code: 'PHP', symbol: '₱', name: 'Philippine Peso', decimals: 2 },
+  { code: 'RON', symbol: 'lei', name: 'Romanian Leu', decimals: 2 },
+  { code: 'THB', symbol: '฿', name: 'Thai Baht', decimals: 2 },
+  { code: 'TRY', symbol: '₺', name: 'Turkish Lira', decimals: 2 },
 ] as const;
 
 export type CurrencyCode = (typeof SUPPORTED_CURRENCIES)[number]['code'];
@@ -464,6 +474,7 @@ export interface ExpenseEntry {
 export interface ProjectBudgetConfig {
   baseCurrency: CurrencyCode;
   displayCurrency: CurrencyCode;
+  useAppCurrency: boolean;
   customBudgetCap: number | null;
   contingencyPct: number; // 0..50
   warningThresholdPct: number; // e.g. 85 (% of budget/category spent)
@@ -477,6 +488,7 @@ export function createDefaultBudgetConfig(): ProjectBudgetConfig {
   return {
     baseCurrency: 'USD',
     displayCurrency: 'USD',
+    useAppCurrency: true,
     customBudgetCap: null,
     contingencyPct: 10,
     warningThresholdPct: 85,
@@ -492,6 +504,8 @@ export function normalizeBudgetConfig(raw?: Partial<ProjectBudgetConfig> | null)
   if (!raw || typeof raw !== 'object') return defaults;
   const baseCurrency = isSupportedCurrency(raw.baseCurrency) ? raw.baseCurrency : defaults.baseCurrency;
   const displayCurrency = isSupportedCurrency(raw.displayCurrency) ? raw.displayCurrency : baseCurrency;
+  const hasExplicitDifferentDisplay = isSupportedCurrency(raw.displayCurrency) && raw.displayCurrency !== baseCurrency;
+  const useAppCurrency = typeof raw.useAppCurrency === 'boolean' ? raw.useAppCurrency : !hasExplicitDifferentDisplay;
   const cap =
     raw.customBudgetCap !== null && raw.customBudgetCap !== undefined && Number.isFinite(Number(raw.customBudgetCap)) && Number(raw.customBudgetCap) > 0
       ? Number(raw.customBudgetCap)
@@ -522,6 +536,7 @@ export function normalizeBudgetConfig(raw?: Partial<ProjectBudgetConfig> | null)
   return {
     baseCurrency,
     displayCurrency,
+    useAppCurrency,
     customBudgetCap: cap,
     contingencyPct,
     warningThresholdPct,

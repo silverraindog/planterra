@@ -1,6 +1,6 @@
 import { CurrencyCode, ExchangeRateSnapshot, getCurrencyMeta, isSupportedCurrency } from '../types/project';
 
-const FX_STORAGE_PREFIX = 'planterra_fx_rates_';
+const FX_STORAGE_PREFIX = 'planterra_fx_v2_rates_';
 const CLIENT_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour client freshness
 
 export function getCachedExchangeRates(base: CurrencyCode): ExchangeRateSnapshot | null {
@@ -127,22 +127,34 @@ export function resolveConversionRate(
 
 const formatterCache = new Map<string, Intl.NumberFormat>();
 
-function getMoneyFormatter(currency: CurrencyCode, compact = false, wholeOnly = false): Intl.NumberFormat {
+function getMoneyFormatter(
+  currency: CurrencyCode,
+  compact = false,
+  wholeOnly = false,
+  locale = 'en-US'
+): Intl.NumberFormat {
   const meta = getCurrencyMeta(currency);
   const decimals = wholeOnly ? 0 : meta.decimals;
-  const key = `${currency}|${compact ? 1 : 0}|${decimals}`;
+  const safeLocale = typeof locale === 'string' && locale.trim().length > 0 ? locale.trim() : 'en-US';
+  const key = `${safeLocale}|${currency}|${compact ? 1 : 0}|${decimals}`;
   const existing = formatterCache.get(key);
   if (existing) return existing;
 
-  const fmt = new Intl.NumberFormat('en-US', {
+  const opts: Intl.NumberFormatOptions = {
     style: 'currency',
     currency,
     currencyDisplay: 'narrowSymbol',
     notation: compact ? 'compact' : 'standard',
     minimumFractionDigits: compact ? 0 : decimals,
     maximumFractionDigits: compact ? 1 : decimals,
-  });
-  if (formatterCache.size > 80) {
+  };
+  let fmt: Intl.NumberFormat;
+  try {
+    fmt = new Intl.NumberFormat(safeLocale, opts);
+  } catch {
+    fmt = new Intl.NumberFormat('en-US', opts);
+  }
+  if (formatterCache.size > 120) {
     const first = formatterCache.keys().next().value;
     if (first) formatterCache.delete(first);
   }
@@ -153,11 +165,16 @@ function getMoneyFormatter(currency: CurrencyCode, compact = false, wholeOnly = 
 export function formatMoney(
   amount: number,
   currency: CurrencyCode,
-  options?: { compact?: boolean; whole?: boolean }
+  options?: { compact?: boolean; whole?: boolean; locale?: string }
 ): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   try {
-    return getMoneyFormatter(currency, Boolean(options?.compact), Boolean(options?.whole)).format(safe);
+    return getMoneyFormatter(
+      currency,
+      Boolean(options?.compact),
+      Boolean(options?.whole),
+      options?.locale
+    ).format(safe);
   } catch {
     const meta = getCurrencyMeta(currency);
     return `${meta.symbol}${safe.toFixed(meta.decimals)}`;
@@ -167,7 +184,7 @@ export function formatMoney(
 export function formatSignedMoney(
   amount: number,
   currency: CurrencyCode,
-  options?: { whole?: boolean }
+  options?: { whole?: boolean; locale?: string }
 ): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   if (Math.abs(safe) < 0.005) return formatMoney(0, currency, options);
@@ -175,12 +192,16 @@ export function formatSignedMoney(
   return `${prefix}${formatMoney(Math.abs(safe), currency, options)}`;
 }
 
-export function formatCompactAxisMoney(amount: number, currency: CurrencyCode): string {
+export function formatCompactAxisMoney(amount: number, currency: CurrencyCode, locale?: string): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   if (safe === 0) {
-    return `${getCurrencyMeta(currency).symbol}0`;
+    return formatMoney(0, currency, { whole: true, locale });
   }
-  return formatMoney(safe, currency, { compact: Math.abs(safe) >= 1000, whole: Math.abs(safe) < 1000 });
+  return formatMoney(safe, currency, {
+    compact: Math.abs(safe) >= 1000,
+    whole: Math.abs(safe) < 1000,
+    locale,
+  });
 }
 
 export function formatExchangeRate(rate: number): string {

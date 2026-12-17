@@ -14,7 +14,8 @@ import {
   FolderSync,
   Cpu,
   Sun,
-  Moon
+  Moon,
+  Settings
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 
@@ -37,6 +38,7 @@ interface HeaderProps {
   onQuickSyncDrive: () => void;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
+  onOpenSettingsModal: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -58,6 +60,7 @@ export const Header: React.FC<HeaderProps> = ({
   onQuickSyncDrive,
   theme,
   onToggleTheme,
+  onOpenSettingsModal,
 }) => {
   const [showProjectsDropdown, setShowProjectsDropdown] = useState(false);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
@@ -246,6 +249,21 @@ export const Header: React.FC<HeaderProps> = ({
             </span>
           </button>
 
+          {/* Settings Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setShowProjectsDropdown(false);
+              setShowUserDropdown(false);
+              onOpenSettingsModal();
+            }}
+            aria-label="Open settings"
+            title="Settings — Country, currency & appearance"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-paper-300 bg-white text-stone-700 hover:bg-paper-200/70 hover:text-stone-900 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-300 dark:hover:bg-stone-700/80 dark:hover:text-stone-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 shrink-0"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+
           {/* Google Drive Integration Button */}
           {user ? (
             <div className="relative shrink-0">
@@ -303,6 +321,17 @@ export const Header: React.FC<HeaderProps> = ({
                     >
                       <FolderSync className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                       Manage Drive Backups
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowUserDropdown(false);
+                        onOpenSettingsModal();
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-stone-700 dark:text-stone-300 hover:bg-paper-200/70 dark:hover:bg-stone-800 flex items-center gap-2"
+                    >
+                      <Settings className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      Settings
                     </button>
                     <button
                       type="button"

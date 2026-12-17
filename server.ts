@@ -727,11 +727,12 @@ app.get('/api/tauri/status', (_req: Request, res: Response) => {
 const SUPPORTED_CURRENCY_CODES = [
   'USD', 'EUR', 'GBP', 'ZAR', 'CAD', 'AUD', 'NZD', 'CHF', 'JPY', 'CNY',
   'INR', 'BRL', 'MXN', 'SEK', 'NOK', 'DKK', 'PLN', 'SGD', 'HKD', 'KRW',
+  'CZK', 'HUF', 'IDR', 'ILS', 'ISK', 'MYR', 'PHP', 'RON', 'THB', 'TRY',
 ] as const;
 const SUPPORTED_CURRENCY_SET = new Set<string>(SUPPORTED_CURRENCY_CODES);
 const FX_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const FX_FORCE_COOLDOWN_MS = 5 * 1000;
-const FX_CACHE_MAX = 25;
+const FX_CACHE_MAX = 35;
 
 interface FxCacheEntry {
   expiresAt: number;
@@ -853,6 +854,151 @@ app.get('/api/currency/rates', async (req: Request, res: Response) => {
   });
 
   return res.json({ ...resolved, cached: false });
+});
+
+// -----------------------------------------------------------------------------
+// Region & Country Detection (Proxy Headers, Accept-Language, or Explicit GPS)
+// Note: Does NOT call an IP-geolocation API without client IP, because the
+// server runs behind Cloud Run and would report the datacenter's country.
+// -----------------------------------------------------------------------------
+const PROXY_COUNTRY_HEADERS = [
+  'cf-ipcountry',
+  'x-appengine-country',
+  'x-country-code',
+  'x-vercel-ip-country',
+  'cloudfront-viewer-country',
+  'x-geo-country',
+] as const;
+const REGION_ISO2_RE = /^[A-Z]{2}$/;
+const IGNORED_REGION_CODES = new Set(['XX', 'T1', 'ZZ', 'EU', 'UN']);
+const GPS_REGION_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const GPS_REGION_CACHE_MAX = 100;
+
+interface GpsRegionCacheEntry {
+  expiresAt: number;
+  countryCode: string | null;
+  countryName: string | null;
+  city: string | null;
+}
+const gpsRegionCache = new Map<string, GpsRegionCacheEntry>();
+
+function readValidCountryHeader(req: Request): string | null {
+  for (const headerName of PROXY_COUNTRY_HEADERS) {
+    const raw = req.headers[headerName];
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof value !== 'string') continue;
+    const code = value.trim().toUpperCase();
+    if (REGION_ISO2_RE.test(code) && !IGNORED_REGION_CODES.has(code)) {
+      return code;
+    }
+  }
+  return null;
+}
+
+function readCountryFromAcceptLanguage(header: string | undefined): string | null {
+  if (typeof header !== 'string' || header.length === 0) return null;
+  const parts = header.slice(0, 256).split(',').slice(0, 8);
+  for (const part of parts) {
+    const tag = part.split(';')[0]?.trim();
+    if (!tag) continue;
+    const match = tag.match(/[-_]([A-Za-z]{2})(?:$|[-_])/);
+    if (!match) continue;
+    const code = match[1].toUpperCase();
+    if (REGION_ISO2_RE.test(code) && !IGNORED_REGION_CODES.has(code)) {
+      return code;
+    }
+  }
+  return null;
+}
+
+app.get('/api/region/detect', async (req: Request, res: Response) => {
+  const hasLat = req.query.lat !== undefined && String(req.query.lat).trim() !== '';
+  const hasLon = req.query.lon !== undefined && String(req.query.lon).trim() !== '';
+
+  if (hasLat || hasLon) {
+    if (!hasLat || !hasLon) {
+      return res.status(400).json({ error: 'Both lat and lon query parameters are required together.' });
+    }
+    const lat = Number(req.query.lat);
+    const lon = Number(req.query.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+      return res.status(400).json({ error: 'Coordinates must be valid latitude (-90..90) and longitude (-180..180).' });
+    }
+
+    // Coarse 0.05-degree (~5.5 km) key keeps country/city lookup accurate while limiting cache cardinality & precision sent upstream
+    const roundedLat = (Math.round(lat * 20) / 20).toFixed(2);
+    const roundedLon = (Math.round(lon * 20) / 20).toFixed(2);
+    const cacheKey = `${roundedLat},${roundedLon}`;
+    const now = Date.now();
+    const cached = gpsRegionCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return res.json({
+        countryCode: cached.countryCode,
+        countryName: cached.countryName,
+        city: cached.city,
+        source: cached.countryCode ? 'gps' : 'none',
+      });
+    }
+
+    try {
+      const nominatimUrl = new URL('https://nominatim.openstreetmap.org/reverse');
+      nominatimUrl.searchParams.set('format', 'jsonv2');
+      nominatimUrl.searchParams.set('lat', roundedLat);
+      nominatimUrl.searchParams.set('lon', roundedLon);
+      nominatimUrl.searchParams.set('zoom', '8');
+      nominatimUrl.searchParams.set('accept-language', 'en');
+      const resp = await fetch(nominatimUrl.toString(), {
+        headers: { 'User-Agent': 'PlanTerra-ProjectPlanner/1.0' },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!resp.ok) {
+        return res.status(502).json({ error: 'Location lookup service is temporarily unavailable.' });
+      }
+      const body = (await resp.json()) as { address?: Record<string, unknown> };
+      const addr = body?.address && typeof body.address === 'object' ? body.address : {};
+      const rawCode = typeof addr.country_code === 'string' ? addr.country_code.trim().toUpperCase() : '';
+      const countryCode =
+        REGION_ISO2_RE.test(rawCode) && !IGNORED_REGION_CODES.has(rawCode) ? rawCode : null;
+      const countryName = typeof addr.country === 'string' && addr.country.trim() ? addr.country.trim().slice(0, 80) : null;
+      const rawCity = addr.city || addr.town || addr.state || addr.region || addr.county;
+      const city = typeof rawCity === 'string' && rawCity.trim() ? rawCity.trim().slice(0, 80) : null;
+
+      if (gpsRegionCache.size >= GPS_REGION_CACHE_MAX) {
+        const oldest = gpsRegionCache.keys().next().value;
+        if (oldest !== undefined) gpsRegionCache.delete(oldest);
+      }
+      gpsRegionCache.set(cacheKey, {
+        expiresAt: now + GPS_REGION_CACHE_TTL_MS,
+        countryCode,
+        countryName,
+        city,
+      });
+
+      return res.json({
+        countryCode,
+        countryName,
+        city,
+        source: countryCode ? 'gps' : 'none',
+      });
+    } catch (err: any) {
+      console.warn('GPS region lookup failed:', err?.message || err);
+      return res.status(502).json({ error: 'Location lookup timed out or failed.' });
+    }
+  }
+
+  const headerCountry = readValidCountryHeader(req);
+  if (headerCountry) {
+    return res.json({ countryCode: headerCountry, countryName: null, city: null, source: 'network' });
+  }
+
+  const rawAcceptLang = req.headers['accept-language'];
+  const acceptLang = Array.isArray(rawAcceptLang) ? rawAcceptLang[0] : rawAcceptLang;
+  const langCountry = readCountryFromAcceptLanguage(acceptLang);
+  if (langCountry) {
+    return res.json({ countryCode: langCountry, countryName: null, city: null, source: 'accept-language' });
+  }
+
+  return res.json({ countryCode: null, countryName: null, city: null, source: 'none' });
 });
 
 // -----------------------------------------------------------------------------

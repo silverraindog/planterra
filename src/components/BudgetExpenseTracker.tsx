@@ -19,6 +19,7 @@ import {
   Check,
   CheckCircle2,
   Download,
+  Globe,
   Info,
   Pencil,
   Plus,
@@ -54,10 +55,12 @@ import {
   formatSignedMoney,
   resolveConversionRate,
 } from '../services/currencyService';
+import { ResolvedRegion } from '../services/regionService';
 
 interface BudgetExpenseTrackerProps {
   project: Project;
   theme: 'dark' | 'light';
+  resolvedRegion?: ResolvedRegion;
   exchangeRates: ExchangeRateSnapshot | null;
   isLoadingRates: boolean;
   ratesError: string | null;
@@ -69,6 +72,7 @@ interface BudgetExpenseTrackerProps {
   onUpdateMaterialEstimate: (materialId: string, nextEstimatedCostBase: number) => void;
   onChangeBaseCurrency: (nextBase: CurrencyCode, convertExisting: boolean, conversionFactor: number) => void;
   onOpenAddMaterial: () => void;
+  onOpenSettings?: () => void;
 }
 
 type ChartView = 'compare' | 'variance' | 'trend';
@@ -207,6 +211,7 @@ interface ExpenseFormState {
 export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
   project,
   theme,
+  resolvedRegion,
   exchangeRates,
   isLoadingRates,
   ratesError,
@@ -218,6 +223,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
   onUpdateMaterialEstimate,
   onChangeBaseCurrency,
   onOpenAddMaterial,
+  onOpenSettings,
 }) => {
   const isDark = theme === 'dark';
   const expenses = project.expenses || [];
@@ -226,27 +232,31 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
     [project.materials, expenses, project.budgetConfig]
   );
   const { config } = summary;
+  const desiredDisplayCurrency: CurrencyCode =
+    config.useAppCurrency && resolvedRegion ? resolvedRegion.currency : config.displayCurrency;
 
   // Resolve display currency conversion (never silently mislabel if a rate is missing)
   const displayRateResolved = useMemo(
     () =>
       resolveConversionRate(
         config.baseCurrency,
-        config.displayCurrency,
+        desiredDisplayCurrency,
         config.baseCurrency,
         exchangeRates,
         config.customRates
       ),
-    [config.baseCurrency, config.displayCurrency, exchangeRates, config.customRates]
+    [config.baseCurrency, desiredDisplayCurrency, exchangeRates, config.customRates]
   );
-  const effectiveCurrency: CurrencyCode = displayRateResolved ? config.displayCurrency : config.baseCurrency;
+  const effectiveCurrency: CurrencyCode = displayRateResolved ? desiredDisplayCurrency : config.baseCurrency;
   const effectiveRate = displayRateResolved ? displayRateResolved.rate : 1;
-  const displayRateMissing = config.displayCurrency !== config.baseCurrency && !displayRateResolved;
+  const effectiveLocale =
+    resolvedRegion && effectiveCurrency === resolvedRegion.currency ? resolvedRegion.locale : undefined;
+  const displayRateMissing = desiredDisplayCurrency !== config.baseCurrency && !displayRateResolved;
 
   const fmtDisp = (baseAmt: number, opts?: { whole?: boolean; compact?: boolean }) =>
-    formatMoney(baseAmt * effectiveRate, effectiveCurrency, opts);
+    formatMoney(baseAmt * effectiveRate, effectiveCurrency, { ...opts, locale: effectiveLocale });
   const fmtSignedDisp = (baseAmt: number, opts?: { whole?: boolean }) =>
-    formatSignedMoney(baseAmt * effectiveRate, effectiveCurrency, opts);
+    formatSignedMoney(baseAmt * effectiveRate, effectiveCurrency, { ...opts, locale: effectiveLocale });
 
   // Panels & view state
   const [showConverter, setShowConverter] = useState(false);
@@ -272,10 +282,10 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
   const [convAmount, setConvAmount] = useState('1000');
   const [convFrom, setConvFrom] = useState<CurrencyCode>(config.baseCurrency);
   const [convTo, setConvTo] = useState<CurrencyCode>(
-    config.displayCurrency !== config.baseCurrency ? config.displayCurrency : 'EUR'
+    desiredDisplayCurrency !== config.baseCurrency ? desiredDisplayCurrency : 'EUR'
   );
   const [overrideTarget, setOverrideTarget] = useState<CurrencyCode>(
-    config.displayCurrency !== config.baseCurrency ? config.displayCurrency : 'ZAR'
+    desiredDisplayCurrency !== config.baseCurrency ? desiredDisplayCurrency : 'ZAR'
   );
   const [overrideRateInput, setOverrideRateInput] = useState('');
   const [overrideError, setOverrideError] = useState<string | null>(null);
@@ -853,6 +863,27 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
               </span>
               <span aria-hidden="true">·</span>
               <span>Base {config.baseCurrency}</span>
+              {resolvedRegion && config.useAppCurrency && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {resolvedRegion.countryName}
+                    {resolvedRegion.mode === 'auto' ? ' (auto)' : ''}
+                  </span>
+                </>
+              )}
+              {!config.useAppCurrency && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>Project override</span>
+                </>
+              )}
+              {displayRateMissing && isLoadingRates && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>Loading {desiredDisplayCurrency} rate…</span>
+                </>
+              )}
               {effectiveCurrency !== config.baseCurrency && displayRateResolved && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -864,7 +895,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                   </span>
                 </>
               )}
-              {effectiveCurrency === config.baseCurrency && exchangeRates && (
+              {effectiveCurrency === config.baseCurrency && exchangeRates && !displayRateMissing && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span>Rates synced {exchangeRates.date}</span>
@@ -880,15 +911,32 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
               </label>
               <select
                 id="budget-display-currency"
-                value={config.displayCurrency}
+                value={config.useAppCurrency && resolvedRegion ? '__auto__' : config.displayCurrency}
                 onChange={(e) => {
                   const next = e.target.value;
+                  if (next === '__auto__' && resolvedRegion) {
+                    onUpdateBudgetConfig({
+                      ...config,
+                      useAppCurrency: true,
+                      displayCurrency: resolvedRegion.currency,
+                    });
+                    return;
+                  }
                   if (isSupportedCurrency(next)) {
-                    onUpdateBudgetConfig({ ...config, displayCurrency: next });
+                    onUpdateBudgetConfig({
+                      ...config,
+                      useAppCurrency: false,
+                      displayCurrency: next,
+                    });
                   }
                 }}
-                className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 text-stone-900 dark:text-stone-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 text-stone-900 dark:text-stone-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 max-w-[220px]"
               >
+                {resolvedRegion && (
+                  <option value="__auto__">
+                    {resolvedRegion.mode === 'auto' ? 'Auto' : 'Default'} — {resolvedRegion.currency} ({resolvedRegion.countryName})
+                  </option>
+                )}
                 {SUPPORTED_CURRENCIES.map((c) => (
                   <option key={c.code} value={c.code}>
                     {c.code} — {c.name}
@@ -905,6 +953,17 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isLoadingRates ? 'animate-spin' : ''}`} />
               </button>
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  aria-label="Region and currency settings"
+                  title="Region & currency settings"
+                  className="p-1.5 rounded-lg bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-300 border border-paper-300 dark:border-stone-700 transition-colors shrink-0"
+                >
+                  <Globe className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                </button>
+              )}
             </div>
 
             <button
@@ -964,7 +1023,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
         </div>
 
         {/* FX Fetch Warning (only shown when live rates fail or display rate missing) */}
-        {(ratesError || displayRateMissing) && (
+        {(ratesError || (displayRateMissing && !isLoadingRates)) && (
           <div
             role="status"
             className="flex items-start justify-between gap-3 rounded-xl px-3.5 py-2.5 bg-amber-50 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-900/70 text-xs text-amber-900 dark:text-amber-200"
@@ -973,7 +1032,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
               <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
               <span>
                 {displayRateMissing
-                  ? `No exchange rate is currently loaded for ${config.displayCurrency}; displaying amounts in base ${config.baseCurrency}. Retry live rates or set a custom rate in Converter.`
+                  ? `No exchange rate is currently loaded for ${desiredDisplayCurrency}; displaying amounts in base ${config.baseCurrency}. Retry live rates or set a custom rate in Converter.`
                   : ratesError}
               </span>
             </div>
@@ -1829,7 +1888,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                       <CartesianGrid stroke={gridStrokeColor} strokeDasharray="3 3" horizontal={false} />
                       <XAxis
                         type="number"
-                        tickFormatter={(v) => formatCompactAxisMoney(Number(v), effectiveCurrency)}
+                        tickFormatter={(v) => formatCompactAxisMoney(Number(v), effectiveCurrency, effectiveLocale)}
                         tick={{ fill: axisTickColor, fontSize: 11 }}
                         axisLine={{ stroke: gridStrokeColor }}
                         tickLine={false}
@@ -1854,11 +1913,11 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                               <div className="font-semibold pb-1 border-b border-paper-200 dark:border-stone-800">{row.category}</div>
                               <div className="flex justify-between gap-4">
                                 <span className="text-stone-600 dark:text-stone-400">Estimated</span>
-                                <span className="font-mono tabular-nums">{formatMoney(row.estimated, effectiveCurrency)}</span>
+                                <span className="font-mono tabular-nums">{formatMoney(row.estimated, effectiveCurrency, { locale: effectiveLocale })}</span>
                               </div>
                               <div className="flex justify-between gap-4">
                                 <span className="text-stone-600 dark:text-stone-400">Actual spent</span>
-                                <span className="font-mono tabular-nums font-semibold">{formatMoney(row.actual, effectiveCurrency)}</span>
+                                <span className="font-mono tabular-nums font-semibold">{formatMoney(row.actual, effectiveCurrency, { locale: effectiveLocale })}</span>
                               </div>
                               <div className="flex justify-between gap-4 pt-1 border-t border-paper-200 dark:border-stone-800">
                                 <span className="text-stone-600 dark:text-stone-400">Variance</span>
@@ -1869,7 +1928,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                                       : 'text-emerald-700 dark:text-emerald-400'
                                   }`}
                                 >
-                                  {formatSignedMoney(row.variance, effectiveCurrency)}
+                                  {formatSignedMoney(row.variance, effectiveCurrency, { locale: effectiveLocale })}
                                   {row.variancePct !== null ? ` (${row.variancePct > 0 ? '+' : ''}${row.variancePct.toFixed(0)}%)` : ''}
                                 </span>
                               </div>
@@ -1913,7 +1972,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                       <CartesianGrid stroke={gridStrokeColor} strokeDasharray="3 3" horizontal={false} />
                       <XAxis
                         type="number"
-                        tickFormatter={(v) => formatCompactAxisMoney(Number(v), effectiveCurrency)}
+                        tickFormatter={(v) => formatCompactAxisMoney(Number(v), effectiveCurrency, effectiveLocale)}
                         tick={{ fill: axisTickColor, fontSize: 11 }}
                         axisLine={{ stroke: gridStrokeColor }}
                         tickLine={false}
@@ -1942,7 +2001,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                                   row.variance > 0.005 ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'
                                 }`}
                               >
-                                {formatSignedMoney(row.variance, effectiveCurrency)}
+                                {formatSignedMoney(row.variance, effectiveCurrency, { locale: effectiveLocale })}
                               </div>
                             </div>
                           );
@@ -1984,11 +2043,11 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                         tickLine={false}
                       />
                       <YAxis
-                        tickFormatter={(v) => formatCompactAxisMoney(Number(v), effectiveCurrency)}
+                        tickFormatter={(v) => formatCompactAxisMoney(Number(v), effectiveCurrency, effectiveLocale)}
                         tick={{ fill: axisTickColor, fontSize: 11 }}
                         axisLine={false}
                         tickLine={false}
-                        width={68}
+                        width={76}
                         domain={[
                           0,
                           (dataMax: number) =>
@@ -2018,11 +2077,11 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                               <div className="font-semibold">{formatFullDate(pt.date)}</div>
                               <div className="flex justify-between gap-4">
                                 <span className="text-stone-600 dark:text-stone-400">Day spend ({pt.count})</span>
-                                <span className="font-mono tabular-nums">{formatMoney(pt.dailySpend, effectiveCurrency)}</span>
+                                <span className="font-mono tabular-nums">{formatMoney(pt.dailySpend, effectiveCurrency, { locale: effectiveLocale })}</span>
                               </div>
                               <div className="flex justify-between gap-4">
                                 <span className="text-stone-600 dark:text-stone-400">Cumulative</span>
-                                <span className="font-mono tabular-nums font-bold">{formatMoney(pt.cumulative, effectiveCurrency)}</span>
+                                <span className="font-mono tabular-nums font-bold">{formatMoney(pt.cumulative, effectiveCurrency, { locale: effectiveLocale })}</span>
                               </div>
                             </div>
                           );
@@ -2098,9 +2157,9 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                             {row.category}
                           </span>
                           <span className="text-[11px] font-mono tabular-nums text-stone-800 dark:text-stone-200 whitespace-nowrap shrink-0">
-                            <span className="font-bold">{formatMoney(row.actual, effectiveCurrency, { whole: true })}</span>
+                            <span className="font-bold">{formatMoney(row.actual, effectiveCurrency, { whole: true, locale: effectiveLocale })}</span>
                             <span className="text-stone-500 dark:text-stone-400">
-                              {' '}/ {formatMoney(row.estimated, effectiveCurrency, { whole: true })}
+                              {' '}/ {formatMoney(row.estimated, effectiveCurrency, { whole: true, locale: effectiveLocale })}
                             </span>
                           </span>
                         </div>
@@ -2123,7 +2182,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                             {statusLabel}
                           </span>
                           <span className="font-mono text-stone-600 dark:text-stone-400">
-                            {formatSignedMoney(row.variance, effectiveCurrency)}
+                            {formatSignedMoney(row.variance, effectiveCurrency, { locale: effectiveLocale })}
                           </span>
                         </div>
                       </button>

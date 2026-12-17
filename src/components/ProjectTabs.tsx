@@ -31,6 +31,7 @@ import {
   isSnapshotFresh,
   resolveConversionRate,
 } from '../services/currencyService';
+import { ResolvedRegion } from '../services/regionService';
 import {
   FileText,
   Table,
@@ -72,21 +73,25 @@ import { callMCPMethod } from '../services/geminiService';
 interface ProjectTabsProps {
   project: Project;
   theme?: 'dark' | 'light';
+  resolvedRegion: ResolvedRegion;
   onUpdateProject: (updated: Project) => void;
   onDeleteProject: (id: string) => void;
   onOpenDriveModal: () => void;
   onOpenRigModal?: () => void;
   onOpenExportModal?: () => void;
+  onOpenSettingsModal?: () => void;
 }
 
 export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   project,
   theme = 'dark',
+  resolvedRegion,
   onUpdateProject,
   onDeleteProject,
   onOpenDriveModal,
   onOpenRigModal,
   onOpenExportModal,
+  onOpenSettingsModal,
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'tables' | 'budget' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
   const [weatherForecast, setWeatherForecast] = useState<WeatherForecast | null>(null);
@@ -399,6 +404,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
         ...budgetConfig,
         baseCurrency: nextBase,
         displayCurrency: nextBase,
+        useAppCurrency: nextBase === resolvedRegion.currency,
         customBudgetCap: nextCap,
         customRates: nextCustomRates,
       }),
@@ -642,21 +648,28 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
     () => computeBudgetSummaryAndAlerts(project.materials, project.expenses || [], project.budgetConfig),
     [project.materials, project.expenses, project.budgetConfig]
   );
+  const desiredDisplayCurrency: CurrencyCode = budgetSummary.config.useAppCurrency
+    ? resolvedRegion.currency
+    : budgetSummary.config.displayCurrency;
   const displayRateInfo = useMemo(
     () =>
       resolveConversionRate(
         budgetSummary.config.baseCurrency,
-        budgetSummary.config.displayCurrency,
+        desiredDisplayCurrency,
         budgetSummary.config.baseCurrency,
         exchangeRates,
         budgetSummary.config.customRates
       ),
-    [budgetSummary.config, exchangeRates]
+    [budgetSummary.config.baseCurrency, desiredDisplayCurrency, exchangeRates, budgetSummary.config.customRates]
   );
   const effectiveDisplayCurrency: CurrencyCode = displayRateInfo
-    ? budgetSummary.config.displayCurrency
+    ? desiredDisplayCurrency
     : budgetSummary.config.baseCurrency;
   const effectiveDisplayRate = displayRateInfo ? displayRateInfo.rate : 1;
+  const effectiveDisplayLocale =
+    effectiveDisplayCurrency === resolvedRegion.currency ? resolvedRegion.locale : undefined;
+  const activeRegionLabel = budgetSummary.config.useAppCurrency ? resolvedRegion.countryName : undefined;
+  const isAutoRegionCurrency = budgetSummary.config.useAppCurrency && resolvedRegion.mode === 'auto';
   const hasRecordedExpenses = (project.expenses || []).length > 0;
   const urgentBudgetAlertCount = budgetSummary.activeAlerts.filter(
     (a) => a.severity === 'critical' || a.severity === 'warning'
@@ -771,13 +784,13 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                 {formatMoney(
                   (hasRecordedExpenses ? budgetSummary.totalActualBase : purchasedCost) * effectiveDisplayRate,
                   effectiveDisplayCurrency,
-                  { whole: true }
+                  { whole: true, locale: effectiveDisplayLocale }
                 )}{' '}
                 /{' '}
                 {formatMoney(
                   (hasRecordedExpenses ? budgetSummary.effectiveBudgetBase : totalCost) * effectiveDisplayRate,
                   effectiveDisplayCurrency,
-                  { whole: true }
+                  { whole: true, locale: effectiveDisplayLocale }
                 )}
               </span>
             </div>
@@ -866,7 +879,14 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             materials={project.materials}
             theme={theme}
             currencyCode={effectiveDisplayCurrency}
+            baseCurrency={budgetSummary.config.baseCurrency}
             exchangeRate={effectiveDisplayRate}
+            locale={effectiveDisplayLocale}
+            regionLabel={activeRegionLabel}
+            isAutoCurrency={isAutoRegionCurrency}
+            targetCurrencyCode={desiredDisplayCurrency}
+            isLoadingRates={isLoadingRates}
+            onOpenSettings={onOpenSettingsModal}
             compact
             onAddMaterial={() => setShowAddMaterialModal(true)}
             onViewAllMaterials={() => setActiveTab('budget')}
@@ -1073,7 +1093,14 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             materials={project.materials}
             theme={theme}
             currencyCode={effectiveDisplayCurrency}
+            baseCurrency={budgetSummary.config.baseCurrency}
             exchangeRate={effectiveDisplayRate}
+            locale={effectiveDisplayLocale}
+            regionLabel={activeRegionLabel}
+            isAutoCurrency={isAutoRegionCurrency}
+            targetCurrencyCode={desiredDisplayCurrency}
+            isLoadingRates={isLoadingRates}
+            onOpenSettings={onOpenSettingsModal}
             selectedCategory={materialCategoryFilter}
             onSelectCategory={setMaterialCategoryFilter}
             onAddMaterial={() => setShowAddMaterialModal(true)}
@@ -1087,7 +1114,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                   <span>Bill of Materials & Hardware ({filteredMaterials.length}{materialCategoryFilter !== 'all' ? ` of ${project.materials.length}` : ''})</span>
                 </h2>
                 <p className="text-xs text-stone-600 dark:text-stone-400 tabular-nums">
-                  Total Budget: {formatMoney(totalCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true })} • Acquired: {formatMoney(purchasedCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true })}
+                  Total Budget: {formatMoney(totalCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })} • Acquired: {formatMoney(purchasedCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })}
                 </p>
               </div>
 
@@ -1149,7 +1176,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                       </td>
                       <td className="py-3 px-3 font-mono">{mat.quantity}</td>
                       <td className="py-3 px-3 font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400">
-                        {formatMoney((mat.estimatedCost || 0) * effectiveDisplayRate, effectiveDisplayCurrency)}
+                        {formatMoney((mat.estimatedCost || 0) * effectiveDisplayRate, effectiveDisplayCurrency, { locale: effectiveDisplayLocale })}
                       </td>
                       <td className="py-3 px-3 text-stone-600 dark:text-stone-400">{mat.supplierOrSource || 'Local Supply'}</td>
                       <td className="py-3 px-3 text-right">
@@ -1184,6 +1211,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           key={project.id}
           project={project}
           theme={theme}
+          resolvedRegion={resolvedRegion}
           exchangeRates={exchangeRates}
           isLoadingRates={isLoadingRates}
           ratesError={ratesError}
@@ -1195,6 +1223,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           onUpdateMaterialEstimate={handleUpdateMaterialEstimate}
           onChangeBaseCurrency={handleChangeBaseCurrency}
           onOpenAddMaterial={() => setShowAddMaterialModal(true)}
+          onOpenSettings={onOpenSettingsModal}
         />
       )}
 

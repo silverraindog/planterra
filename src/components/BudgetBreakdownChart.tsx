@@ -11,7 +11,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, BarChart3, Layers, PieChart as PieChartIcon, Plus, X } from 'lucide-react';
+import { ArrowRight, BarChart3, Globe, Layers, PieChart as PieChartIcon, Plus, X } from 'lucide-react';
 import { CurrencyCode, MaterialItem } from '../types/project';
 import { formatCompactAxisMoney, formatMoney } from '../services/currencyService';
 
@@ -19,7 +19,14 @@ interface BudgetBreakdownChartProps {
   materials: MaterialItem[];
   theme: 'dark' | 'light';
   currencyCode?: CurrencyCode;
+  baseCurrency?: CurrencyCode;
   exchangeRate?: number;
+  locale?: string;
+  regionLabel?: string;
+  isAutoCurrency?: boolean;
+  targetCurrencyCode?: CurrencyCode;
+  isLoadingRates?: boolean;
+  onOpenSettings?: () => void;
   selectedCategory?: string;
   onSelectCategory?: (category: string) => void;
   onAddMaterial?: () => void;
@@ -56,14 +63,15 @@ interface CustomTooltipProps {
   active?: boolean;
   payload?: Array<{ payload?: CategoryDatum }>;
   currencyCode: CurrencyCode;
+  locale?: string;
 }
 
-const BudgetTooltip: React.FC<CustomTooltipProps> = ({ active, payload, currencyCode }) => {
+const BudgetTooltip: React.FC<CustomTooltipProps> = ({ active, payload, currencyCode, locale }) => {
   if (!active || !payload || payload.length === 0) return null;
   const datum = payload[0]?.payload;
   if (!datum) return null;
 
-  const fmt = (v: number) => formatMoney(v, currencyCode, { whole: true });
+  const fmt = (v: number) => formatMoney(v, currencyCode, { whole: true, locale });
 
   return (
     <div className="bg-paper-50 dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-xl px-3 py-2.5 shadow-lg text-xs text-stone-900 dark:text-stone-100 min-w-[180px] space-y-1.5">
@@ -96,7 +104,14 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
   materials,
   theme,
   currencyCode = 'USD',
+  baseCurrency,
   exchangeRate = 1,
+  locale,
+  regionLabel,
+  isAutoCurrency = false,
+  targetCurrencyCode,
+  isLoadingRates = false,
+  onOpenSettings,
   selectedCategory = 'all',
   onSelectCategory,
   onAddMaterial,
@@ -104,8 +119,10 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
   compact = false,
 }) => {
   const safeRate = Number.isFinite(exchangeRate) && exchangeRate > 0 ? exchangeRate : 1;
-  const formatCurrency = (value: number) => formatMoney(value, currencyCode, { whole: true });
-  const formatAxisDollar = (value: number) => formatCompactAxisMoney(value, currencyCode);
+  const formatCurrency = (value: number) => formatMoney(value, currencyCode, { whole: true, locale });
+  const formatAxisDollar = (value: number) => formatCompactAxisMoney(value, currencyCode, locale);
+  const isConverting = Boolean(isLoadingRates && targetCurrencyCode && targetCurrencyCode !== currencyCode);
+  const isConverted = Boolean(baseCurrency && currencyCode !== baseCurrency);
   const [chartMode, setChartMode] = useState<ChartMode>('donut');
   const [hoveredCategory, setHoveredCategory] = useState<string | null>(null);
   const isDark = theme === 'dark';
@@ -208,13 +225,27 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
             <PieChartIcon className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
             <span>Budget Breakdown by Category</span>
           </h2>
-          <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5 tabular-nums">
-            {data.length} {data.length === 1 ? 'category' : 'categories'}
-            <span aria-hidden="true" className="mx-1.5">·</span>
-            {materials.length} {materials.length === 1 ? 'material' : 'materials'}
+          <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5 tabular-nums flex items-center flex-wrap gap-x-1.5 gap-y-0.5">
+            <span>{data.length} {data.length === 1 ? 'category' : 'categories'}</span>
+            <span aria-hidden="true">·</span>
+            <span>{materials.length} {materials.length === 1 ? 'material' : 'materials'}</span>
+            {regionLabel && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {regionLabel} ({isConverting ? `loading ${targetCurrencyCode}…` : `${currencyCode}${isAutoCurrency ? ', auto' : ''}`})
+                </span>
+              </>
+            )}
+            {isConverted && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Converted from {baseCurrency}</span>
+              </>
+            )}
             {onSelectCategory && !compact && (
               <>
-                <span aria-hidden="true" className="mx-1.5">·</span>
+                <span aria-hidden="true">·</span>
                 <span>Select a category to filter the table below</span>
               </>
             )}
@@ -230,6 +261,19 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
             >
               <span>Filter: {activeFilter}</span>
               <X className="w-3 h-3" />
+            </button>
+          )}
+
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              aria-label={`Country and currency settings (${currencyCode})`}
+              title={regionLabel ? `${regionLabel} · ${currencyCode} — change in Settings` : `Currency: ${currencyCode} — change in Settings`}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 border border-paper-300 dark:border-stone-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Globe className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span className="font-mono">{currencyCode}</span>
             </button>
           )}
 
@@ -284,7 +328,7 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
           <p className="text-xs text-stone-600 dark:text-stone-400 max-w-sm mx-auto">
             {materials.length === 0
               ? 'Add materials with estimated costs to visualize spending across categories.'
-              : 'All listed materials currently have a $0 estimated cost. Add a material with a cost to populate the breakdown.'}
+              : `All listed materials currently have a ${formatCurrency(0)} estimated cost. Add a material with a cost to populate the breakdown.`}
           </p>
           {onAddMaterial && (
             <button
@@ -351,11 +395,11 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
               {activeMode === 'donut' && (
                 <div className="relative h-64 sm:h-72 w-full min-w-0">
                   {/* Centered Total / Focused Readout (below tooltip layer) */}
-                  <div className="pointer-events-none absolute inset-0 z-0 flex flex-col items-center justify-center text-center px-10">
+                  <div className="pointer-events-none absolute inset-0 z-0 flex flex-col items-center justify-center text-center px-6">
                     <span className="text-[11px] text-stone-600 dark:text-stone-400 truncate max-w-[130px]">
                       {focusedDatum ? focusedDatum.category : 'Total budget'}
                     </span>
-                    <span className="text-xl font-bold font-mono tabular-nums text-stone-900 dark:text-stone-100 mt-0.5">
+                    <span className="text-lg sm:text-xl font-bold font-mono tabular-nums text-stone-900 dark:text-stone-100 mt-0.5 max-w-[148px] truncate">
                       {formatCurrency(focusedDatum ? focusedDatum.total : totalCost)}
                     </span>
                     <span className="text-[11px] font-mono tabular-nums text-stone-600 dark:text-stone-400">
@@ -396,7 +440,7 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
                             );
                           })}
                         </Pie>
-                        <Tooltip content={<BudgetTooltip currencyCode={currencyCode} />} />
+                        <Tooltip content={<BudgetTooltip currencyCode={currencyCode} locale={locale} />} />
                       </PieChart>
                     </ResponsiveContainer>
                   </div>
@@ -429,7 +473,7 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
                         tickLine={false}
                         tickFormatter={(val: string) => (val.length > 18 ? `${val.slice(0, 17)}…` : val)}
                       />
-                      <Tooltip content={<BudgetTooltip currencyCode={currencyCode} />} cursor={{ fill: cursorFill }} />
+                      <Tooltip content={<BudgetTooltip currencyCode={currencyCode} locale={locale} />} cursor={{ fill: cursorFill }} />
                       <Bar
                         dataKey="total"
                         name="Estimated Cost"
@@ -490,7 +534,7 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
                         tickLine={false}
                         tickFormatter={(val: string) => (val.length > 18 ? `${val.slice(0, 17)}…` : val)}
                       />
-                      <Tooltip content={<BudgetTooltip currencyCode={currencyCode} />} cursor={{ fill: cursorFill }} />
+                      <Tooltip content={<BudgetTooltip currencyCode={currencyCode} locale={locale} />} cursor={{ fill: cursorFill }} />
                       <Bar
                         dataKey="acquired"
                         stackId="spend"

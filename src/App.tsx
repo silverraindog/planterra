@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Project, addDaysIso, createDefaultBudgetConfig, createDefaultTimeline, toLocalIsoDate } from './types/project';
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import { Project, addDaysIso, createDefaultBudgetConfig, createDefaultTimeline, normalizeBudgetConfig, toLocalIsoDate } from './types/project';
 import { Header } from './components/Header';
 import { ProjectTabs } from './components/ProjectTabs';
 import { NewProjectModal } from './components/NewProjectModal';
@@ -8,12 +8,21 @@ import { MCPModal } from './components/MCPModal';
 import { TauriModal } from './components/TauriModal';
 import { RigModal } from './components/RigModal';
 import { ExportReportModal } from './components/ExportReportModal';
+import { SettingsModal } from './components/SettingsModal';
 import {
   initSQLite,
   getAllProjectsFromSQLite,
   saveProjectToSQLite,
   deleteProjectFromSQLite
 } from './services/sqliteService';
+import {
+  RegionPreferences,
+  ServerRegionHint,
+  fetchServerRegion,
+  loadRegionPreferences,
+  resolveRegion,
+  saveRegionPreferences,
+} from './services/regionService';
 import { generateProjectWithAI, GenerateProjectParams } from './services/geminiService';
 import { initAuth, googleSignIn, logout } from './services/authService';
 import { uploadSQLiteToGoogleDrive } from './services/googleDriveService';
@@ -48,6 +57,55 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
+  // Region & Currency Preferences
+  const [regionPrefs, setRegionPrefs] = useState<RegionPreferences>(() => loadRegionPreferences());
+  const [serverRegionHint, setServerRegionHint] = useState<ServerRegionHint | null>(null);
+  const [isRedetectingRegion, setIsRedetectingRegion] = useState(false);
+
+  const handleUpdateRegionPrefs = useCallback((next: RegionPreferences) => {
+    setRegionPrefs(next);
+    saveRegionPreferences(next);
+  }, []);
+
+  const refreshServerRegionHint = useCallback(async () => {
+    const hint = await fetchServerRegion();
+    setServerRegionHint(hint);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchServerRegion()
+      .then((hint) => {
+        if (!cancelled) setServerRegionHint(hint);
+      })
+      .catch(() => {
+        // Browser timezone and locale remain active fallback signals
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const resolvedRegion = useMemo(
+    () => resolveRegion(regionPrefs, serverRegionHint),
+    [regionPrefs, serverRegionHint]
+  );
+
+  const handleRedetectRegion = useCallback(async () => {
+    setIsRedetectingRegion(true);
+    try {
+      setRegionPrefs((prev) => {
+        const { gpsCountryCode: _c, gpsLabel: _l, gpsCountryName: _n, ...rest } = prev;
+        const next: RegionPreferences = { ...rest, mode: 'auto' };
+        saveRegionPreferences(next);
+        return next;
+      });
+      await refreshServerRegionHint();
+    } finally {
+      setIsRedetectingRegion(false);
+    }
+  }, [refreshServerRegionHint]);
+
   // Modals
   const [isNewProjectOpen, setIsNewProjectOpen] = useState(false);
   const [isDriveModalOpen, setIsDriveModalOpen] = useState(false);
@@ -55,6 +113,7 @@ export default function App() {
   const [isTauriModalOpen, setIsTauriModalOpen] = useState(false);
   const [isRigModalOpen, setIsRigModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
 
   // AI Generation state
   const [isGenerating, setIsGenerating] = useState(false);
@@ -130,6 +189,49 @@ export default function App() {
       await saveProjectToSQLite(updated);
     } catch (err) {
       console.error('Failed to update project in SQLite:', err);
+    }
+  };
+
+  const activeProjectBudgetConfig = activeProject ? normalizeBudgetConfig(activeProject.budgetConfig) : null;
+  const overriddenProjectCount = useMemo(
+    () => projects.filter((p) => !normalizeBudgetConfig(p.budgetConfig).useAppCurrency).length,
+    [projects]
+  );
+
+  const handleResetActiveProjectCurrency = () => {
+    if (!activeProject || !activeProjectBudgetConfig) return;
+    void handleUpdateProject({
+      ...activeProject,
+      budgetConfig: {
+        ...activeProjectBudgetConfig,
+        useAppCurrency: true,
+        displayCurrency: resolvedRegion.currency,
+      },
+    });
+  };
+
+  const handleResetAllProjectsCurrency = () => {
+    const toUpdate = projects.filter((p) => !normalizeBudgetConfig(p.budgetConfig).useAppCurrency);
+    if (toUpdate.length === 0) return;
+    const updatedList = projects.map((p) => {
+      const cfg = normalizeBudgetConfig(p.budgetConfig);
+      if (cfg.useAppCurrency) return p;
+      return {
+        ...p,
+        budgetConfig: {
+          ...cfg,
+          useAppCurrency: true,
+          displayCurrency: resolvedRegion.currency,
+        },
+      };
+    });
+    setProjects(updatedList);
+    for (const proj of updatedList) {
+      if (toUpdate.some((orig) => orig.id === proj.id)) {
+        void saveProjectToSQLite(proj).catch((err) => {
+          console.error('Failed to reset project currency in SQLite:', err);
+        });
+      }
     }
   };
 
@@ -227,6 +329,7 @@ export default function App() {
         onQuickSyncDrive={handleQuickSyncDrive}
         theme={theme}
         onToggleTheme={handleToggleTheme}
+        onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
       />
 
       {/* Main Content Area */}
@@ -235,11 +338,13 @@ export default function App() {
           <ProjectTabs
             project={activeProject}
             theme={theme}
+            resolvedRegion={resolvedRegion}
             onUpdateProject={handleUpdateProject}
             onDeleteProject={handleDeleteProject}
             onOpenDriveModal={() => setIsDriveModalOpen(true)}
             onOpenRigModal={() => setIsRigModalOpen(true)}
             onOpenExportModal={() => setIsExportModalOpen(true)}
+            onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
           />
         ) : (
           <div className="max-w-xl mx-auto my-20 p-8 text-center bg-paper-50 dark:bg-stone-850/80 rounded-2xl border border-paper-300 dark:border-stone-800 shadow-sm dark:shadow-none space-y-4">
@@ -283,6 +388,9 @@ export default function App() {
             </button>
             <button onClick={() => setIsDriveModalOpen(true)} className="hover:text-sky-700 dark:hover:text-sky-400 transition-colors">
               Google Drive Cloud
+            </button>
+            <button onClick={() => setIsSettingsModalOpen(true)} className="hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
+              Settings
             </button>
           </div>
         </div>
@@ -328,6 +436,24 @@ export default function App() {
           project={activeProject}
         />
       )}
+
+      <SettingsModal
+        isOpen={isSettingsModalOpen}
+        onClose={() => setIsSettingsModalOpen(false)}
+        regionPrefs={regionPrefs}
+        resolvedRegion={resolvedRegion}
+        onUpdateRegionPrefs={handleUpdateRegionPrefs}
+        onRedetectRegion={handleRedetectRegion}
+        isRedetectingRegion={isRedetectingRegion}
+        activeProjectName={activeProject?.name}
+        activeProjectDisplayCurrency={activeProjectBudgetConfig?.displayCurrency}
+        activeProjectUsesAppCurrency={activeProjectBudgetConfig?.useAppCurrency ?? true}
+        overriddenProjectCount={overriddenProjectCount}
+        onResetActiveProjectCurrency={handleResetActiveProjectCurrency}
+        onResetAllProjectsCurrency={handleResetAllProjectsCurrency}
+        theme={theme}
+        onSetTheme={setTheme}
+      />
     </div>
   );
 }
