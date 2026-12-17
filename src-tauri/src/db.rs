@@ -40,6 +40,7 @@ impl Database {
                 summary TEXT,
                 layout_json TEXT,
                 timeline_json TEXT,
+                budget_config_json TEXT,
                 created_at TEXT NOT NULL
             );
 
@@ -93,6 +94,23 @@ impl Database {
                 source_engine TEXT,
                 FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS expenses (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                material_id TEXT,
+                title TEXT NOT NULL,
+                category TEXT,
+                amount REAL NOT NULL,
+                currency TEXT DEFAULT 'USD',
+                exchange_rate_to_base REAL DEFAULT 1,
+                date TEXT,
+                vendor TEXT,
+                receipt_ref TEXT,
+                payment_method TEXT,
+                notes TEXT,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
             "#,
         )?;
 
@@ -113,6 +131,7 @@ impl Database {
         // Backfill layout_json and timeline_json columns if opening an older database file
         let _ = conn.execute("ALTER TABLE projects ADD COLUMN layout_json TEXT", []);
         let _ = conn.execute("ALTER TABLE projects ADD COLUMN timeline_json TEXT", []);
+        let _ = conn.execute("ALTER TABLE projects ADD COLUMN budget_config_json TEXT", []);
 
         Ok(Database { db_path: path })
     }

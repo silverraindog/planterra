@@ -411,6 +411,371 @@ export interface WeatherForecast {
   citations: Citation[];
 }
 
+export const SUPPORTED_CURRENCIES = [
+  { code: 'USD', symbol: '$', name: 'US Dollar', decimals: 2 },
+  { code: 'EUR', symbol: '€', name: 'Euro', decimals: 2 },
+  { code: 'GBP', symbol: '£', name: 'British Pound', decimals: 2 },
+  { code: 'ZAR', symbol: 'R', name: 'South African Rand', decimals: 2 },
+  { code: 'CAD', symbol: 'CA$', name: 'Canadian Dollar', decimals: 2 },
+  { code: 'AUD', symbol: 'A$', name: 'Australian Dollar', decimals: 2 },
+  { code: 'NZD', symbol: 'NZ$', name: 'New Zealand Dollar', decimals: 2 },
+  { code: 'CHF', symbol: 'CHF', name: 'Swiss Franc', decimals: 2 },
+  { code: 'JPY', symbol: '¥', name: 'Japanese Yen', decimals: 0 },
+  { code: 'CNY', symbol: 'CN¥', name: 'Chinese Yuan', decimals: 2 },
+  { code: 'INR', symbol: '₹', name: 'Indian Rupee', decimals: 2 },
+  { code: 'BRL', symbol: 'R$', name: 'Brazilian Real', decimals: 2 },
+  { code: 'MXN', symbol: 'MX$', name: 'Mexican Peso', decimals: 2 },
+  { code: 'SEK', symbol: 'kr', name: 'Swedish Krona', decimals: 2 },
+  { code: 'NOK', symbol: 'kr', name: 'Norwegian Krone', decimals: 2 },
+  { code: 'DKK', symbol: 'kr', name: 'Danish Krone', decimals: 2 },
+  { code: 'PLN', symbol: 'zł', name: 'Polish Zloty', decimals: 2 },
+  { code: 'SGD', symbol: 'S$', name: 'Singapore Dollar', decimals: 2 },
+  { code: 'HKD', symbol: 'HK$', name: 'Hong Kong Dollar', decimals: 2 },
+  { code: 'KRW', symbol: '₩', name: 'South Korean Won', decimals: 0 },
+] as const;
+
+export type CurrencyCode = (typeof SUPPORTED_CURRENCIES)[number]['code'];
+
+const CURRENCY_CODE_SET = new Set<string>(SUPPORTED_CURRENCIES.map((c) => c.code));
+
+export function isSupportedCurrency(value: unknown): value is CurrencyCode {
+  return typeof value === 'string' && CURRENCY_CODE_SET.has(value);
+}
+
+export function getCurrencyMeta(code: CurrencyCode) {
+  return SUPPORTED_CURRENCIES.find((c) => c.code === code) || SUPPORTED_CURRENCIES[0];
+}
+
+export interface ExpenseEntry {
+  id: string;
+  materialId?: string;
+  title: string;
+  category: string;
+  amount: number; // Original amount paid in `currency`
+  currency: CurrencyCode;
+  exchangeRateToBase: number; // 1 `currency` = exchangeRateToBase `baseCurrency`
+  date: string; // YYYY-MM-DD
+  vendor?: string;
+  receiptRef?: string;
+  paymentMethod?: string;
+  notes?: string;
+}
+
+export interface ProjectBudgetConfig {
+  baseCurrency: CurrencyCode;
+  displayCurrency: CurrencyCode;
+  customBudgetCap: number | null;
+  contingencyPct: number; // 0..50
+  warningThresholdPct: number; // e.g. 85 (% of budget/category spent)
+  criticalThresholdPct: number; // e.g. 100 (% of budget/category spent)
+  itemOverrunThresholdPct: number; // e.g. 5 (% over single material estimate)
+  customRates?: Partial<Record<CurrencyCode, number>>; // 1 baseCurrency = rate targetCurrency
+  dismissedAlertKeys?: string[];
+}
+
+export function createDefaultBudgetConfig(): ProjectBudgetConfig {
+  return {
+    baseCurrency: 'USD',
+    displayCurrency: 'USD',
+    customBudgetCap: null,
+    contingencyPct: 10,
+    warningThresholdPct: 85,
+    criticalThresholdPct: 100,
+    itemOverrunThresholdPct: 5,
+    customRates: {},
+    dismissedAlertKeys: [],
+  };
+}
+
+export function normalizeBudgetConfig(raw?: Partial<ProjectBudgetConfig> | null): ProjectBudgetConfig {
+  const defaults = createDefaultBudgetConfig();
+  if (!raw || typeof raw !== 'object') return defaults;
+  const baseCurrency = isSupportedCurrency(raw.baseCurrency) ? raw.baseCurrency : defaults.baseCurrency;
+  const displayCurrency = isSupportedCurrency(raw.displayCurrency) ? raw.displayCurrency : baseCurrency;
+  const cap =
+    raw.customBudgetCap !== null && raw.customBudgetCap !== undefined && Number.isFinite(Number(raw.customBudgetCap)) && Number(raw.customBudgetCap) > 0
+      ? Number(raw.customBudgetCap)
+      : null;
+  const clamp = (val: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  const warningThresholdPct = clamp(raw.warningThresholdPct, defaults.warningThresholdPct, 10, 200);
+  const criticalThresholdPct = Math.max(warningThresholdPct, clamp(raw.criticalThresholdPct, defaults.criticalThresholdPct, 20, 300));
+  const contingencyPct = clamp(raw.contingencyPct, defaults.contingencyPct, 0, 100);
+  const itemOverrunThresholdPct = clamp(raw.itemOverrunThresholdPct, defaults.itemOverrunThresholdPct, 0, 200);
+
+  const customRates: Partial<Record<CurrencyCode, number>> = {};
+  if (raw.customRates && typeof raw.customRates === 'object') {
+    for (const [k, v] of Object.entries(raw.customRates)) {
+      const rate = Number(v);
+      if (isSupportedCurrency(k) && k !== baseCurrency && Number.isFinite(rate) && rate > 0 && rate < 1_000_000) {
+        customRates[k] = rate;
+      }
+    }
+  }
+
+  const dismissedAlertKeys = Array.isArray(raw.dismissedAlertKeys)
+    ? Array.from(new Set(raw.dismissedAlertKeys.filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 160))).slice(0, 100)
+    : [];
+
+  return {
+    baseCurrency,
+    displayCurrency,
+    customBudgetCap: cap,
+    contingencyPct,
+    warningThresholdPct,
+    criticalThresholdPct,
+    itemOverrunThresholdPct,
+    customRates,
+    dismissedAlertKeys,
+  };
+}
+
+export interface ExchangeRateSnapshot {
+  base: CurrencyCode;
+  rates: Record<string, number>;
+  date: string;
+  fetchedAt: string;
+  source: string;
+  cached?: boolean;
+}
+
+export function expenseAmountInBase(expense: Pick<ExpenseEntry, 'amount' | 'currency' | 'exchangeRateToBase'>, baseCurrency: CurrencyCode): number {
+  const amt = Number(expense.amount);
+  if (!Number.isFinite(amt) || amt <= 0) return 0;
+  if (expense.currency === baseCurrency) return amt;
+  const rate = Number(expense.exchangeRateToBase);
+  if (!Number.isFinite(rate) || rate <= 0) return amt;
+  return amt * rate;
+}
+
+export type BudgetAlertSeverity = 'critical' | 'warning' | 'info';
+
+export interface BudgetVarianceAlert {
+  key: string;
+  severity: BudgetAlertSeverity;
+  scope: 'overall' | 'projected' | 'category' | 'material' | 'unbudgeted';
+  title: string;
+  detail: string;
+  amountDeltaBase: number;
+  pct: number;
+  category?: string;
+  materialId?: string;
+}
+
+export function computeBudgetSummaryAndAlerts(
+  materials: MaterialItem[],
+  expenses: ExpenseEntry[],
+  rawConfig?: Partial<ProjectBudgetConfig> | null
+) {
+  const config = normalizeBudgetConfig(rawConfig);
+  const totalEstimatedBase = materials.reduce((sum, m) => sum + Math.max(0, Number(m.estimatedCost) || 0), 0);
+  const effectiveBudgetBase = config.customBudgetCap !== null ? config.customBudgetCap : totalEstimatedBase;
+  const budgetWithContingencyBase = totalEstimatedBase * (1 + config.contingencyPct / 100);
+
+  const actualByMaterial = new Map<string, { totalBase: number; count: number }>();
+  let totalActualBase = 0;
+  let unbudgetedActualBase = 0;
+  let unbudgetedCount = 0;
+
+  for (const exp of expenses) {
+    const baseAmt = expenseAmountInBase(exp, config.baseCurrency);
+    totalActualBase += baseAmt;
+    if (exp.materialId) {
+      const prev = actualByMaterial.get(exp.materialId) || { totalBase: 0, count: 0 };
+      prev.totalBase += baseAmt;
+      prev.count += 1;
+      actualByMaterial.set(exp.materialId, prev);
+    } else {
+      unbudgetedActualBase += baseAmt;
+      unbudgetedCount += 1;
+    }
+  }
+
+  // Remaining estimate for items that have neither recorded spend nor purchased status
+  let pendingEstimateBase = 0;
+  let trackedEstimateBase = 0;
+  let trackedActualBase = 0;
+  const categoryMap = new Map<string, { estimatedBase: number; actualBase: number; itemCount: number; acquiredCount: number }>();
+
+  for (const mat of materials) {
+    const cat = (mat.category || 'Other').trim() || 'Other';
+    const est = Math.max(0, Number(mat.estimatedCost) || 0);
+    const linked = actualByMaterial.get(mat.id);
+    const act = linked ? linked.totalBase : 0;
+
+    if (linked && linked.count > 0) {
+      trackedEstimateBase += est;
+      trackedActualBase += act;
+    } else if (!mat.purchased) {
+      pendingEstimateBase += est;
+    }
+
+    const prev = categoryMap.get(cat) || { estimatedBase: 0, actualBase: 0, itemCount: 0, acquiredCount: 0 };
+    prev.estimatedBase += est;
+    prev.actualBase += act;
+    prev.itemCount += 1;
+    if (mat.purchased) prev.acquiredCount += 1;
+    categoryMap.set(cat, prev);
+  }
+
+  // Include unbudgeted expenses inside their respective categories for category actuals
+  for (const exp of expenses) {
+    if (exp.materialId) continue;
+    const cat = (exp.category || 'Unbudgeted').trim() || 'Unbudgeted';
+    const prev = categoryMap.get(cat) || { estimatedBase: 0, actualBase: 0, itemCount: 0, acquiredCount: 0 };
+    prev.actualBase += expenseAmountInBase(exp, config.baseCurrency);
+    categoryMap.set(cat, prev);
+  }
+
+  const remainingBudgetBase = effectiveBudgetBase - totalActualBase;
+  const spentPct = effectiveBudgetBase > 0 ? (totalActualBase / effectiveBudgetBase) * 100 : totalActualBase > 0 ? 100 : 0;
+  const projectedTotalBase = totalActualBase + pendingEstimateBase;
+  const projectedVarianceBase = projectedTotalBase - effectiveBudgetBase;
+  const projectedVariancePct = effectiveBudgetBase > 0 ? (projectedVarianceBase / effectiveBudgetBase) * 100 : 0;
+
+  const alerts: BudgetVarianceAlert[] = [];
+
+  if (effectiveBudgetBase > 0) {
+    if (spentPct > config.criticalThresholdPct || (config.criticalThresholdPct === 100 && totalActualBase > effectiveBudgetBase + 0.005)) {
+      const over = totalActualBase - effectiveBudgetBase;
+      const overPct = ((totalActualBase - effectiveBudgetBase) / effectiveBudgetBase) * 100;
+      alerts.push({
+        key: `overall:critical:${Math.round(spentPct)}`,
+        severity: 'critical',
+        scope: 'overall',
+        title: config.customBudgetCap !== null ? 'Overall budget cap exceeded' : 'Total estimated budget exceeded',
+        detail: `${spentPct.toFixed(1)}% of planned budget spent`,
+        amountDeltaBase: over,
+        pct: overPct,
+      });
+    } else if (spentPct >= config.warningThresholdPct) {
+      alerts.push({
+        key: `overall:warning:${Math.round(spentPct)}`,
+        severity: 'warning',
+        scope: 'overall',
+        title: 'Approaching total budget threshold',
+        detail: `${spentPct.toFixed(1)}% spent (alert set at ${config.warningThresholdPct}%)`,
+        amountDeltaBase: remainingBudgetBase,
+        pct: spentPct,
+      });
+    }
+
+    if (
+      totalActualBase <= effectiveBudgetBase &&
+      projectedTotalBase > budgetWithContingencyBase + 0.005 &&
+      pendingEstimateBase > 0
+    ) {
+      const overProj = projectedTotalBase - effectiveBudgetBase;
+      alerts.push({
+        key: `projected:warning:${Math.round(projectedVariancePct)}`,
+        severity: 'warning',
+        scope: 'projected',
+        title: 'Projected total exceeds budget + contingency',
+        detail: `Actual spend plus unpurchased estimates is +${projectedVariancePct.toFixed(1)}% above planned budget`,
+        amountDeltaBase: overProj,
+        pct: projectedVariancePct,
+      });
+    }
+  }
+
+  // Category alerts
+  for (const [cat, stats] of categoryMap.entries()) {
+    if (stats.estimatedBase <= 0) continue;
+    const catPct = (stats.actualBase / stats.estimatedBase) * 100;
+    const delta = stats.actualBase - stats.estimatedBase;
+    if (delta > 0.005 && catPct > config.criticalThresholdPct) {
+      alerts.push({
+        key: `cat:critical:${cat}`,
+        severity: 'critical',
+        scope: 'category',
+        title: `${cat} is over estimate`,
+        detail: `${catPct.toFixed(0)}% of category estimate used`,
+        amountDeltaBase: delta,
+        pct: catPct - 100,
+        category: cat,
+      });
+    } else if (stats.actualBase > 0 && catPct >= config.warningThresholdPct) {
+      alerts.push({
+        key: `cat:warning:${cat}`,
+        severity: 'warning',
+        scope: 'category',
+        title: `${cat} is nearing estimate`,
+        detail: `${catPct.toFixed(0)}% of category estimate used`,
+        amountDeltaBase: stats.estimatedBase - stats.actualBase,
+        pct: catPct,
+        category: cat,
+      });
+    }
+  }
+
+  // Individual material overrun alerts
+  for (const mat of materials) {
+    const est = Math.max(0, Number(mat.estimatedCost) || 0);
+    const linked = actualByMaterial.get(mat.id);
+    if (!linked || est <= 0) continue;
+    const delta = linked.totalBase - est;
+    if (delta <= 0.005) continue;
+    const overPct = (delta / est) * 100;
+    if (overPct >= config.itemOverrunThresholdPct) {
+      alerts.push({
+        key: `mat:over:${mat.id}`,
+        severity: overPct >= Math.max(15, config.itemOverrunThresholdPct * 2) ? 'critical' : 'warning',
+        scope: 'material',
+        title: `${mat.item} exceeded estimate`,
+        detail: `+${overPct.toFixed(1)}% above planned cost (${mat.category})`,
+        amountDeltaBase: delta,
+        pct: overPct,
+        category: mat.category,
+        materialId: mat.id,
+      });
+    }
+  }
+
+  // Unbudgeted extras notice
+  if (unbudgetedActualBase > 0.005) {
+    const sharePct = effectiveBudgetBase > 0 ? (unbudgetedActualBase / effectiveBudgetBase) * 100 : 100;
+    alerts.push({
+      key: `unbudgeted:${unbudgetedCount}`,
+      severity: sharePct >= Math.max(10, config.itemOverrunThresholdPct) ? 'warning' : 'info',
+      scope: 'unbudgeted',
+      title: `Unbudgeted expenses recorded (${unbudgetedCount})`,
+      detail: `${sharePct.toFixed(1)}% of planned budget not linked to a material line item`,
+      amountDeltaBase: unbudgetedActualBase,
+      pct: sharePct,
+    });
+  }
+
+  const severityRank: Record<BudgetAlertSeverity, number> = { critical: 0, warning: 1, info: 2 };
+  alerts.sort((a, b) => severityRank[a.severity] - severityRank[b.severity] || Math.abs(b.amountDeltaBase) - Math.abs(a.amountDeltaBase));
+
+  const dismissedSet = new Set(config.dismissedAlertKeys || []);
+  const activeAlerts = alerts.filter((a) => !dismissedSet.has(a.key));
+
+  return {
+    config,
+    totalEstimatedBase,
+    effectiveBudgetBase,
+    budgetWithContingencyBase,
+    totalActualBase,
+    remainingBudgetBase,
+    spentPct,
+    pendingEstimateBase,
+    trackedEstimateBase,
+    trackedActualBase,
+    unbudgetedActualBase,
+    unbudgetedCount,
+    projectedTotalBase,
+    projectedVarianceBase,
+    projectedVariancePct,
+    actualByMaterial,
+    categoryMap,
+    alerts,
+    activeAlerts,
+  };
+}
+
 export interface ProjectIdea {
   id: string;
   title: string;
@@ -445,10 +810,12 @@ export interface Project {
   plants?: ProjectComponent[]; // alias
   materials: MaterialItem[];
   maintenanceTasks: MaintenanceTask[];
+  expenses?: ExpenseEntry[];
 
-  // Optional visual spatial layout & Gantt timeline
+  // Optional visual spatial layout, Gantt timeline & budget configuration
   layout?: ProjectLayout;
   timeline?: ProjectTimeline;
+  budgetConfig?: ProjectBudgetConfig;
   
   // Citations & Ideas
   citations: Citation[];

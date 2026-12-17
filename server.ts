@@ -722,6 +722,140 @@ app.get('/api/tauri/status', (_req: Request, res: Response) => {
 });
 
 // -----------------------------------------------------------------------------
+// Live Currency Exchange Rates Proxy (Keyless ECB via Frankfurter + Fallback)
+// -----------------------------------------------------------------------------
+const SUPPORTED_CURRENCY_CODES = [
+  'USD', 'EUR', 'GBP', 'ZAR', 'CAD', 'AUD', 'NZD', 'CHF', 'JPY', 'CNY',
+  'INR', 'BRL', 'MXN', 'SEK', 'NOK', 'DKK', 'PLN', 'SGD', 'HKD', 'KRW',
+] as const;
+const SUPPORTED_CURRENCY_SET = new Set<string>(SUPPORTED_CURRENCY_CODES);
+const FX_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const FX_FORCE_COOLDOWN_MS = 5 * 1000;
+const FX_CACHE_MAX = 25;
+
+interface FxCacheEntry {
+  expiresAt: number;
+  fetchedAtMs: number;
+  data: {
+    base: string;
+    rates: Record<string, number>;
+    date: string;
+    fetchedAt: string;
+    source: string;
+  };
+}
+const fxRateCache = new Map<string, FxCacheEntry>();
+
+function pickAllowedRates(base: string, rawRates: unknown): Record<string, number> {
+  const out: Record<string, number> = { [base]: 1 };
+  if (!rawRates || typeof rawRates !== 'object') return out;
+  for (const code of SUPPORTED_CURRENCY_CODES) {
+    if (code === base) continue;
+    const val = Number((rawRates as Record<string, unknown>)[code]);
+    if (Number.isFinite(val) && val > 0 && val < 1_000_000) {
+      out[code] = val;
+    }
+  }
+  return out;
+}
+
+app.get('/api/currency/rates', async (req: Request, res: Response) => {
+  const rawBase = typeof req.query.base === 'string' ? req.query.base.trim().toUpperCase() : 'USD';
+  if (!SUPPORTED_CURRENCY_SET.has(rawBase)) {
+    return res.status(400).json({ error: `Unsupported base currency "${rawBase.slice(0, 10)}".` });
+  }
+  const base = rawBase;
+  const force = req.query.force === '1' || req.query.force === 'true';
+  const now = Date.now();
+
+  const cached = fxRateCache.get(base);
+  if (cached && cached.expiresAt > now) {
+    if (!force || now - cached.fetchedAtMs < FX_FORCE_COOLDOWN_MS) {
+      return res.json({ ...cached.data, cached: true });
+    }
+  }
+
+  const symbolsParam = SUPPORTED_CURRENCY_CODES.filter((c) => c !== base).join(',');
+  let resolved: FxCacheEntry['data'] | null = null;
+
+  // Primary: Frankfurter (European Central Bank daily reference rates)
+  try {
+    const primaryUrl = new URL('https://api.frankfurter.dev/v1/latest');
+    primaryUrl.searchParams.set('base', base);
+    primaryUrl.searchParams.set('symbols', symbolsParam);
+    const resp = await fetch(primaryUrl.toString(), { signal: AbortSignal.timeout(7000) });
+    if (resp.ok) {
+      const body = (await resp.json()) as { date?: string; rates?: Record<string, unknown> };
+      const rates = pickAllowedRates(base, body?.rates);
+      if (Object.keys(rates).length >= 2) {
+        resolved = {
+          base,
+          rates,
+          date: typeof body?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+            ? body.date
+            : new Date().toISOString().slice(0, 10),
+          fetchedAt: new Date(now).toISOString(),
+          source: 'ECB via Frankfurter',
+        };
+      }
+    }
+  } catch (err: any) {
+    console.warn('Primary FX provider unavailable:', err?.message || err);
+  }
+
+  // Secondary fallback: open.er-api.com (base strictly verified against SUPPORTED_CURRENCY_SET above)
+  if (!resolved) {
+    try {
+      const fallbackUrl = new URL(`https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`);
+      const resp = await fetch(fallbackUrl.toString(), { signal: AbortSignal.timeout(7000) });
+      if (resp.ok) {
+        const body = (await resp.json()) as {
+          result?: string;
+          time_last_update_unix?: number;
+          rates?: Record<string, unknown>;
+        };
+        if (body?.result === 'success') {
+          const rates = pickAllowedRates(base, body.rates);
+          if (Object.keys(rates).length >= 2) {
+            const rateDate =
+              typeof body.time_last_update_unix === 'number' && Number.isFinite(body.time_last_update_unix)
+                ? new Date(body.time_last_update_unix * 1000).toISOString().slice(0, 10)
+                : new Date().toISOString().slice(0, 10);
+            resolved = {
+              base,
+              rates,
+              date: rateDate,
+              fetchedAt: new Date(now).toISOString(),
+              source: 'ExchangeRate-API',
+            };
+          }
+        }
+      }
+    } catch (err: any) {
+      console.warn('Fallback FX provider unavailable:', err?.message || err);
+    }
+  }
+
+  if (!resolved) {
+    return res.status(502).json({
+      error: 'Live exchange rates are temporarily unavailable. You can retry or enter a custom rate.',
+    });
+  }
+
+  if (fxRateCache.size >= FX_CACHE_MAX) {
+    const oldest = fxRateCache.keys().next().value;
+    if (oldest !== undefined) fxRateCache.delete(oldest);
+  }
+  fxRateCache.set(base, {
+    expiresAt: now + FX_CACHE_TTL_MS,
+    fetchedAtMs: now,
+    data: resolved,
+  });
+
+  return res.json({ ...resolved, cached: false });
+});
+
+// -----------------------------------------------------------------------------
 // Helpers: Bounded MCP Logs, Safe URL Citations & Live Weather Forecast MCP Tool
 // -----------------------------------------------------------------------------
 const MAX_MCP_LOGS = 200;

@@ -12,11 +12,14 @@ import {
   YAxis,
 } from 'recharts';
 import { ArrowRight, BarChart3, Layers, PieChart as PieChartIcon, Plus, X } from 'lucide-react';
-import { MaterialItem } from '../types/project';
+import { CurrencyCode, MaterialItem } from '../types/project';
+import { formatCompactAxisMoney, formatMoney } from '../services/currencyService';
 
 interface BudgetBreakdownChartProps {
   materials: MaterialItem[];
   theme: 'dark' | 'light';
+  currencyCode?: CurrencyCode;
+  exchangeRate?: number;
   selectedCategory?: string;
   onSelectCategory?: (category: string) => void;
   onAddMaterial?: () => void;
@@ -49,33 +52,18 @@ const SERIES_PALETTE = [
   { light: '#57534e', dark: '#a8a29e', swatchClass: 'bg-stone-600 dark:bg-stone-400' },
 ];
 
-const currencyFmt = new Intl.NumberFormat('en-US', {
-  style: 'currency',
-  currency: 'USD',
-  maximumFractionDigits: 0,
-});
-
-function formatCurrency(value: number): string {
-  return currencyFmt.format(Number.isFinite(value) ? value : 0);
-}
-
-function formatAxisDollar(value: number): string {
-  if (value >= 1000) {
-    const k = value / 1000;
-    return `$${Number.isInteger(k) ? k : k.toFixed(1)}k`;
-  }
-  return `$${value}`;
-}
-
 interface CustomTooltipProps {
   active?: boolean;
   payload?: Array<{ payload?: CategoryDatum }>;
+  currencyCode: CurrencyCode;
 }
 
-const BudgetTooltip: React.FC<CustomTooltipProps> = ({ active, payload }) => {
+const BudgetTooltip: React.FC<CustomTooltipProps> = ({ active, payload, currencyCode }) => {
   if (!active || !payload || payload.length === 0) return null;
   const datum = payload[0]?.payload;
   if (!datum) return null;
+
+  const fmt = (v: number) => formatMoney(v, currencyCode, { whole: true });
 
   return (
     <div className="bg-paper-50 dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-xl px-3 py-2.5 shadow-lg text-xs text-stone-900 dark:text-stone-100 min-w-[180px] space-y-1.5">
@@ -86,16 +74,16 @@ const BudgetTooltip: React.FC<CustomTooltipProps> = ({ active, payload }) => {
       <div className="flex items-center justify-between gap-4 pt-1 border-t border-paper-200 dark:border-stone-800">
         <span className="text-stone-600 dark:text-stone-400">Estimated</span>
         <span className="font-mono tabular-nums font-semibold">
-          {formatCurrency(datum.total)} ({datum.share.toFixed(datum.share < 1 ? 1 : 0)}%)
+          {fmt(datum.total)} ({datum.share.toFixed(datum.share < 1 ? 1 : 0)}%)
         </span>
       </div>
       <div className="flex items-center justify-between gap-4">
         <span className="text-emerald-700 dark:text-emerald-400">Acquired</span>
-        <span className="font-mono tabular-nums">{formatCurrency(datum.acquired)}</span>
+        <span className="font-mono tabular-nums">{fmt(datum.acquired)}</span>
       </div>
       <div className="flex items-center justify-between gap-4">
         <span className="text-amber-700 dark:text-amber-400">Remaining</span>
-        <span className="font-mono tabular-nums">{formatCurrency(datum.remaining)}</span>
+        <span className="font-mono tabular-nums">{fmt(datum.remaining)}</span>
       </div>
       <div className="text-[11px] text-stone-600 dark:text-stone-400 pt-0.5 tabular-nums">
         {datum.acquiredCount} of {datum.itemCount} {datum.itemCount === 1 ? 'item' : 'items'} acquired
@@ -107,12 +95,17 @@ const BudgetTooltip: React.FC<CustomTooltipProps> = ({ active, payload }) => {
 export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
   materials,
   theme,
+  currencyCode = 'USD',
+  exchangeRate = 1,
   selectedCategory = 'all',
   onSelectCategory,
   onAddMaterial,
   onViewAllMaterials,
   compact = false,
 }) => {
+  const safeRate = Number.isFinite(exchangeRate) && exchangeRate > 0 ? exchangeRate : 1;
+  const formatCurrency = (value: number) => formatMoney(value, currencyCode, { whole: true });
+  const formatAxisDollar = (value: number) => formatCompactAxisMoney(value, currencyCode);
   const [chartMode, setChartMode] = useState<ChartMode>('donut');
   const [hoveredCategory, setHoveredCategory] = useState<string | null>(null);
   const isDark = theme === 'dark';
@@ -129,7 +122,7 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
 
     for (const mat of materials) {
       const cat = (mat.category || 'Other').trim() || 'Other';
-      const cost = Math.max(0, Number(mat.estimatedCost) || 0);
+      const cost = Math.max(0, Number(mat.estimatedCost) || 0) * safeRate;
       total += cost;
       if (mat.purchased) {
         acquired += cost;
@@ -170,7 +163,7 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
       remainingCost: Math.max(0, total - acquired),
       remainingItems: pendingItems,
     };
-  }, [materials, isDark]);
+  }, [materials, isDark, safeRate]);
 
   const acquiredPct = totalCost > 0 ? Math.round((acquiredCost / totalCost) * 100) : 0;
   const topCategory = data[0];
@@ -403,7 +396,7 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
                             );
                           })}
                         </Pie>
-                        <Tooltip content={<BudgetTooltip />} />
+                        <Tooltip content={<BudgetTooltip currencyCode={currencyCode} />} />
                       </PieChart>
                     </ResponsiveContainer>
                   </div>
@@ -436,7 +429,7 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
                         tickLine={false}
                         tickFormatter={(val: string) => (val.length > 18 ? `${val.slice(0, 17)}…` : val)}
                       />
-                      <Tooltip content={<BudgetTooltip />} cursor={{ fill: cursorFill }} />
+                      <Tooltip content={<BudgetTooltip currencyCode={currencyCode} />} cursor={{ fill: cursorFill }} />
                       <Bar
                         dataKey="total"
                         name="Estimated Cost"
@@ -497,7 +490,7 @@ export const BudgetBreakdownChart: React.FC<BudgetBreakdownChartProps> = ({
                         tickLine={false}
                         tickFormatter={(val: string) => (val.length > 18 ? `${val.slice(0, 17)}…` : val)}
                       />
-                      <Tooltip content={<BudgetTooltip />} cursor={{ fill: cursorFill }} />
+                      <Tooltip content={<BudgetTooltip currencyCode={currencyCode} />} cursor={{ fill: cursorFill }} />
                       <Bar
                         dataKey="acquired"
                         stackId="spend"

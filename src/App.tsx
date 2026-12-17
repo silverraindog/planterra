@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Project, createDefaultTimeline } from './types/project';
+import { Project, addDaysIso, createDefaultBudgetConfig, createDefaultTimeline, toLocalIsoDate } from './types/project';
 import { Header } from './components/Header';
 import { ProjectTabs } from './components/ProjectTabs';
 import { NewProjectModal } from './components/NewProjectModal';
@@ -532,8 +532,66 @@ The structural skeleton utilizes 6x6 Douglas Fir posts secured to concrete pier 
       }
     ]
   };
+  const todayIso = toLocalIsoDate(new Date());
   return {
     ...seed,
     timeline: createDefaultTimeline(seed, { leadOffsetDays: -14 }),
+    budgetConfig: createDefaultBudgetConfig(),
+    expenses: [
+      {
+        id: 'exp-1',
+        materialId: 'm-1',
+        title: 'Douglas Fir 6x6 timbers + kiln-dry milling',
+        category: 'Lumber & Timber',
+        amount: 548.5,
+        currency: 'USD',
+        exchangeRateToBase: 1,
+        date: addDaysIso(todayIso, -12),
+        vendor: 'Local Sawmill',
+        receiptRef: 'INV-4082',
+        paymentMethod: 'Bank Transfer',
+        notes: 'Select structural grade carried a lumber surcharge over initial quote.',
+      },
+      {
+        id: 'exp-2',
+        materialId: 'm-5',
+        title: 'Galvanized timber screws & standoff post anchors',
+        category: 'Hardware & Fasteners',
+        amount: 136.2,
+        currency: 'USD',
+        exchangeRateToBase: 1,
+        date: addDaysIso(todayIso, -10),
+        vendor: 'Fastener Specialty',
+        receiptRef: 'FS-1194',
+        paymentMethod: 'Card',
+      },
+      {
+        id: 'exp-3',
+        materialId: 'm-2',
+        title: '8x 400W bifacial solar modules (pallet)',
+        category: 'Electrical & Solar',
+        amount: 1045.0,
+        currency: 'USD',
+        exchangeRateToBase: 1,
+        date: addDaysIso(todayIso, -6),
+        vendor: 'Solar Wholesale',
+        receiptRef: 'SW-88210',
+        paymentMethod: 'Bank Transfer',
+        notes: 'Applied 6.7% seasonal pallet discount.',
+      },
+      {
+        id: 'exp-4',
+        title: 'Flatbed lumber delivery & crane offload',
+        category: 'Lumber & Timber',
+        amount: 65.0,
+        currency: 'USD',
+        exchangeRateToBase: 1,
+        date: addDaysIso(todayIso, -11),
+        vendor: 'Valley Freight',
+        receiptRef: 'VF-309',
+        paymentMethod: 'Card',
+        notes: 'Unbudgeted delivery fee for 12 ft timber lengths.',
+      },
+    ],
   };
 }

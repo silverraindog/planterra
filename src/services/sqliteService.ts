@@ -1,6 +1,21 @@
 import initSqlJs, { Database, SqlJsStatic } from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm-browser.wasm?url';
-import { Project, ProjectComponent, MaterialItem, MaintenanceTask, Citation, ProjectLayout, ProjectTimeline, getTaskStatus } from '../types/project';
+import {
+  Project,
+  ProjectComponent,
+  MaterialItem,
+  MaintenanceTask,
+  Citation,
+  ProjectLayout,
+  ProjectTimeline,
+  ExpenseEntry,
+  ProjectBudgetConfig,
+  getTaskStatus,
+  isSupportedCurrency,
+  isValidIsoDate,
+  normalizeBudgetConfig,
+  toLocalIsoDate,
+} from '../types/project';
 
 let dbInstance: Database | null = null;
 let isInitialized = false;
@@ -86,7 +101,8 @@ function createTables(db: Database) {
       construction_guide TEXT,
       tips_pitfalls TEXT,
       layout_json TEXT,
-      timeline_json TEXT
+      timeline_json TEXT,
+      budget_config_json TEXT
     );
 
     CREATE TABLE IF NOT EXISTS components (
@@ -139,6 +155,23 @@ function createTables(db: Database) {
       source_engine TEXT,
       FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS expenses (
+      id TEXT PRIMARY KEY,
+      project_id TEXT,
+      material_id TEXT,
+      title TEXT NOT NULL,
+      category TEXT,
+      amount REAL NOT NULL,
+      currency TEXT DEFAULT 'USD',
+      exchange_rate_to_base REAL DEFAULT 1,
+      date TEXT,
+      vendor TEXT,
+      receipt_ref TEXT,
+      payment_method TEXT,
+      notes TEXT,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    );
   `);
 
   // Migrate existing SQLite databases that predate the maintenance_tasks.status column
@@ -161,6 +194,9 @@ function createTables(db: Database) {
   }
   if (!existingProjectCols.includes('timeline_json')) {
     db.run(`ALTER TABLE projects ADD COLUMN timeline_json TEXT;`);
+  }
+  if (!existingProjectCols.includes('budget_config_json')) {
+    db.run(`ALTER TABLE projects ADD COLUMN budget_config_json TEXT;`);
   }
 
   persistDatabase();
@@ -203,8 +239,8 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
     `INSERT OR REPLACE INTO projects (
       id, name, category, description, location, timezone, hemisphere,
       climate_zone, dimensions, environment_conditions, primary_medium, is_seasonal,
-      created_at, updated_at, summary, construction_guide, tips_pitfalls, layout_json, timeline_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      created_at, updated_at, summary, construction_guide, tips_pitfalls, layout_json, timeline_json, budget_config_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
     [
       project.id,
       project.name,
@@ -225,6 +261,7 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
       JSON.stringify(project.tipsAndPitfalls || []),
       project.layout ? JSON.stringify(project.layout) : null,
       project.timeline ? JSON.stringify(project.timeline) : null,
+      project.budgetConfig ? JSON.stringify(normalizeBudgetConfig(project.budgetConfig)) : null,
     ]
   );
 
@@ -233,6 +270,7 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
   db.run(`DELETE FROM materials WHERE project_id = ?;`, [project.id]);
   db.run(`DELETE FROM maintenance_tasks WHERE project_id = ?;`, [project.id]);
   db.run(`DELETE FROM citations WHERE project_id = ?;`, [project.id]);
+  db.run(`DELETE FROM expenses WHERE project_id = ?;`, [project.id]);
 
   const componentsToSave = project.components || project.plants || [];
 
@@ -307,6 +345,32 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
     );
   }
 
+  for (const exp of project.expenses || []) {
+    db.run(
+      `INSERT INTO expenses (
+        id, project_id, material_id, title, category, amount, currency,
+        exchange_rate_to_base, date, vendor, receipt_ref, payment_method, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      [
+        exp.id,
+        project.id,
+        exp.materialId || null,
+        String(exp.title || '').slice(0, 200),
+        String(exp.category || 'Other').slice(0, 100),
+        Number.isFinite(Number(exp.amount)) ? Math.max(0, Number(exp.amount)) : 0,
+        isSupportedCurrency(exp.currency) ? exp.currency : 'USD',
+        Number.isFinite(Number(exp.exchangeRateToBase)) && Number(exp.exchangeRateToBase) > 0
+          ? Number(exp.exchangeRateToBase)
+          : 1,
+        isValidIsoDate(exp.date) ? exp.date : toLocalIsoDate(),
+        exp.vendor ? String(exp.vendor).slice(0, 140) : '',
+        exp.receiptRef ? String(exp.receiptRef).slice(0, 80) : '',
+        exp.paymentMethod ? String(exp.paymentMethod).slice(0, 60) : '',
+        exp.notes ? String(exp.notes).slice(0, 500) : '',
+      ]
+    );
+  }
+
   persistDatabase();
 }
 
@@ -333,6 +397,7 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
     const materialsRes = db.exec(`SELECT * FROM materials WHERE project_id = ?;`, [projectId]);
     const tasksRes = db.exec(`SELECT * FROM maintenance_tasks WHERE project_id = ?;`, [projectId]);
     const citationsRes = db.exec(`SELECT * FROM citations WHERE project_id = ?;`, [projectId]);
+    const expensesRes = db.exec(`SELECT * FROM expenses WHERE project_id = ? ORDER BY date DESC, id DESC;`, [projectId]);
 
     const components: ProjectComponent[] = (compRes.length && compRes[0].values ? compRes[0].values : []).map((cRow) => {
       const cCols = compRes[0].columns;
@@ -400,10 +465,33 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
       };
     });
 
+    const expenses: ExpenseEntry[] = (expensesRes.length && expensesRes[0].values ? expensesRes[0].values : []).map((eRow) => {
+      const eCols = expensesRes[0].columns;
+      const eObj: any = {};
+      eCols.forEach((c, idx) => (eObj[c] = eRow[idx]));
+      const rawAmt = Number(eObj.amount);
+      const rawRate = Number(eObj.exchange_rate_to_base);
+      return {
+        id: String(eObj.id),
+        ...(eObj.material_id ? { materialId: String(eObj.material_id) } : {}),
+        title: String(eObj.title || 'Expense'),
+        category: String(eObj.category || 'Other'),
+        amount: Number.isFinite(rawAmt) ? Math.max(0, rawAmt) : 0,
+        currency: isSupportedCurrency(eObj.currency) ? eObj.currency : 'USD',
+        exchangeRateToBase: Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1,
+        date: isValidIsoDate(eObj.date) ? eObj.date : toLocalIsoDate(),
+        vendor: eObj.vendor ? String(eObj.vendor) : undefined,
+        receiptRef: eObj.receipt_ref ? String(eObj.receipt_ref) : undefined,
+        paymentMethod: eObj.payment_method ? String(eObj.payment_method) : undefined,
+        notes: eObj.notes ? String(eObj.notes) : undefined,
+      };
+    });
+
     let constructionGuide: string[] = [];
     let tipsAndPitfalls: string[] = [];
     let layout: ProjectLayout | undefined;
     let timeline: ProjectTimeline | undefined;
+    let budgetConfig: ProjectBudgetConfig | undefined;
     try {
       constructionGuide = JSON.parse(projectObj.construction_guide || '[]');
       tipsAndPitfalls = JSON.parse(projectObj.tips_pitfalls || '[]');
@@ -417,6 +505,12 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
         const parsed = JSON.parse(projectObj.timeline_json);
         if (parsed && typeof parsed.anchorDate === 'string' && Array.isArray(parsed.items)) {
           timeline = parsed;
+        }
+      }
+      if (projectObj.budget_config_json) {
+        const parsed = JSON.parse(projectObj.budget_config_json);
+        if (parsed && typeof parsed === 'object') {
+          budgetConfig = normalizeBudgetConfig(parsed);
         }
       }
     } catch {
@@ -445,8 +539,10 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
       plants: components,
       materials,
       maintenanceTasks: tasks,
+      expenses,
       ...(layout ? { layout } : {}),
       ...(timeline ? { timeline } : {}),
+      ...(budgetConfig ? { budgetConfig } : {}),
       citations,
       ideas: [],
     });
@@ -462,6 +558,7 @@ export async function deleteProjectFromSQLite(projectId: string): Promise<void> 
   db.run(`DELETE FROM materials WHERE project_id = ?;`, [projectId]);
   db.run(`DELETE FROM maintenance_tasks WHERE project_id = ?;`, [projectId]);
   db.run(`DELETE FROM citations WHERE project_id = ?;`, [projectId]);
+  db.run(`DELETE FROM expenses WHERE project_id = ?;`, [projectId]);
   persistDatabase();
 }
 

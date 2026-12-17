@@ -1,10 +1,36 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Project, ProjectComponent, MaterialItem, MaintenanceTask, Citation, TaskStatus, ProjectLayout, ProjectTimeline, WeatherForecast, getTaskStatus } from '../types/project';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Project,
+  ProjectComponent,
+  MaterialItem,
+  MaintenanceTask,
+  Citation,
+  TaskStatus,
+  ProjectLayout,
+  ProjectTimeline,
+  WeatherForecast,
+  CurrencyCode,
+  ExchangeRateSnapshot,
+  ExpenseEntry,
+  ProjectBudgetConfig,
+  computeBudgetSummaryAndAlerts,
+  getCurrencyMeta,
+  getTaskStatus,
+  normalizeBudgetConfig,
+} from '../types/project';
 import { MaintenanceKanbanBoard } from './MaintenanceKanbanBoard';
 import { ProjectLayoutPlanner } from './ProjectLayoutPlanner';
 import { BudgetBreakdownChart } from './BudgetBreakdownChart';
 import { WeatherForecastWidget } from './WeatherForecastWidget';
 import { ProjectGanttChart } from './ProjectGanttChart';
+import { BudgetExpenseTracker } from './BudgetExpenseTracker';
+import {
+  fetchExchangeRates,
+  formatMoney,
+  getCachedExchangeRates,
+  isSnapshotFresh,
+  resolveConversionRate,
+} from '../services/currencyService';
 import {
   FileText,
   Table,
@@ -37,7 +63,8 @@ import {
   Columns3,
   LayoutGrid,
   Grid2x2,
-  GanttChartSquare
+  GanttChartSquare,
+  Wallet
 } from 'lucide-react';
 import { executeRawQuery, exportDatabaseBinary, importDatabaseBinary } from '../services/sqliteService';
 import { callMCPMethod } from '../services/geminiService';
@@ -61,8 +88,46 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   onOpenRigModal,
   onOpenExportModal,
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'tables' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'tables' | 'budget' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
   const [weatherForecast, setWeatherForecast] = useState<WeatherForecast | null>(null);
+
+  const budgetConfig = useMemo(() => normalizeBudgetConfig(project.budgetConfig), [project.budgetConfig]);
+  const [exchangeRates, setExchangeRates] = useState<ExchangeRateSnapshot | null>(() =>
+    getCachedExchangeRates(normalizeBudgetConfig(project.budgetConfig).baseCurrency)
+  );
+  const [isLoadingRates, setIsLoadingRates] = useState(false);
+  const [ratesError, setRatesError] = useState<string | null>(null);
+  const fxReqSeqRef = useRef(0);
+
+  const loadExchangeRates = useCallback(async (base: CurrencyCode, force = false) => {
+    const seq = ++fxReqSeqRef.current;
+    setIsLoadingRates(true);
+    setRatesError(null);
+    try {
+      const snap = await fetchExchangeRates(base, { force });
+      if (seq === fxReqSeqRef.current) {
+        setExchangeRates(snap);
+      }
+    } catch (err: unknown) {
+      if (seq === fxReqSeqRef.current) {
+        setRatesError(err instanceof Error ? err.message : 'Unable to load live exchange rates.');
+      }
+    } finally {
+      if (seq === fxReqSeqRef.current) {
+        setIsLoadingRates(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const cached = getCachedExchangeRates(budgetConfig.baseCurrency);
+    if (cached) {
+      setExchangeRates(cached);
+    }
+    if (!isSnapshotFresh(cached)) {
+      void loadExchangeRates(budgetConfig.baseCurrency, false);
+    }
+  }, [budgetConfig.baseCurrency, loadExchangeRates]);
 
   // Components table filter & add state
   const componentsList = project.components || project.plants || [];
@@ -253,7 +318,91 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
 
   const handleDeleteMaterial = (matId: string) => {
     const updatedMaterials = project.materials.filter(m => m.id !== matId);
-    onUpdateProject({ ...project, materials: updatedMaterials });
+    const updatedExpenses = (project.expenses || []).map((exp) =>
+      exp.materialId === matId ? { ...exp, materialId: undefined } : exp
+    );
+    onUpdateProject({ ...project, materials: updatedMaterials, expenses: updatedExpenses });
+  };
+
+  const handleUpdateBudgetConfig = (next: ProjectBudgetConfig) => {
+    onUpdateProject({ ...project, budgetConfig: normalizeBudgetConfig(next) });
+  };
+
+  const handleSaveExpense = (expense: ExpenseEntry, markMaterialPurchased?: boolean) => {
+    const existing = project.expenses || [];
+    const idx = existing.findIndex((e) => e.id === expense.id);
+    const nextExpenses =
+      idx >= 0 ? existing.map((e, i) => (i === idx ? expense : e)) : [expense, ...existing];
+    const nextMaterials =
+      markMaterialPurchased && expense.materialId
+        ? project.materials.map((m) => (m.id === expense.materialId ? { ...m, purchased: true } : m))
+        : project.materials;
+    onUpdateProject({ ...project, expenses: nextExpenses, materials: nextMaterials });
+  };
+
+  const handleDeleteExpense = (expenseId: string) => {
+    const nextExpenses = (project.expenses || []).filter((e) => e.id !== expenseId);
+    onUpdateProject({ ...project, expenses: nextExpenses });
+  };
+
+  const handleUpdateMaterialEstimate = (materialId: string, nextEstimatedCostBase: number) => {
+    const nextMaterials = project.materials.map((m) =>
+      m.id === materialId ? { ...m, estimatedCost: Math.max(0, nextEstimatedCostBase) } : m
+    );
+    onUpdateProject({ ...project, materials: nextMaterials });
+  };
+
+  const handleChangeBaseCurrency = (nextBase: CurrencyCode, convertExisting: boolean, factor: number) => {
+    const oldBase = budgetConfig.baseCurrency;
+    if (nextBase === oldBase) return;
+    const dec = getCurrencyMeta(nextBase).decimals;
+    const safeFactor = convertExisting && Number.isFinite(factor) && factor > 0 ? factor : 1;
+
+    const nextMaterials = convertExisting
+      ? project.materials.map((m) => ({
+          ...m,
+          estimatedCost: Number(((Number(m.estimatedCost) || 0) * safeFactor).toFixed(dec)),
+        }))
+      : project.materials;
+
+    const nextExpenses = (project.expenses || []).map((exp) => {
+      if (exp.currency === nextBase) {
+        return { ...exp, exchangeRateToBase: 1 };
+      }
+      if (convertExisting) {
+        const oldRate = exp.currency === oldBase ? 1 : exp.exchangeRateToBase || 1;
+        return { ...exp, exchangeRateToBase: Number((oldRate * safeFactor).toFixed(6)) };
+      }
+      return exp;
+    });
+
+    const nextCustomRates: Partial<Record<CurrencyCode, number>> = {};
+    if (convertExisting && budgetConfig.customRates) {
+      for (const [code, val] of Object.entries(budgetConfig.customRates)) {
+        if (code === nextBase || typeof val !== 'number' || !Number.isFinite(val) || val <= 0) continue;
+        nextCustomRates[code as CurrencyCode] = Number((val / safeFactor).toFixed(6));
+      }
+    }
+
+    const nextCap =
+      budgetConfig.customBudgetCap !== null
+        ? convertExisting
+          ? Number((budgetConfig.customBudgetCap * safeFactor).toFixed(dec))
+          : budgetConfig.customBudgetCap
+        : null;
+
+    onUpdateProject({
+      ...project,
+      materials: nextMaterials,
+      expenses: nextExpenses,
+      budgetConfig: normalizeBudgetConfig({
+        ...budgetConfig,
+        baseCurrency: nextBase,
+        displayCurrency: nextBase,
+        customBudgetCap: nextCap,
+        customRates: nextCustomRates,
+      }),
+    });
   };
 
   const handleAddMaterial = (e: React.FormEvent) => {
@@ -489,6 +638,30 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
     project.timeline?.items.length ??
     (project.constructionGuide?.length || 0) + componentsList.length + project.maintenanceTasks.length;
 
+  const budgetSummary = useMemo(
+    () => computeBudgetSummaryAndAlerts(project.materials, project.expenses || [], project.budgetConfig),
+    [project.materials, project.expenses, project.budgetConfig]
+  );
+  const displayRateInfo = useMemo(
+    () =>
+      resolveConversionRate(
+        budgetSummary.config.baseCurrency,
+        budgetSummary.config.displayCurrency,
+        budgetSummary.config.baseCurrency,
+        exchangeRates,
+        budgetSummary.config.customRates
+      ),
+    [budgetSummary.config, exchangeRates]
+  );
+  const effectiveDisplayCurrency: CurrencyCode = displayRateInfo
+    ? budgetSummary.config.displayCurrency
+    : budgetSummary.config.baseCurrency;
+  const effectiveDisplayRate = displayRateInfo ? displayRateInfo.rate : 1;
+  const hasRecordedExpenses = (project.expenses || []).length > 0;
+  const urgentBudgetAlertCount = budgetSummary.activeAlerts.filter(
+    (a) => a.severity === 'critical' || a.severity === 'warning'
+  ).length;
+
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   return (
@@ -580,14 +753,33 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveTab('tables')}
+            onClick={() => setActiveTab('budget')}
             className="flex items-center gap-2 text-stone-800 dark:text-stone-300 text-left rounded-lg -m-1 p-1 hover:bg-paper-200/60 dark:hover:bg-stone-800/60 transition-colors"
-            title="View Bill of Materials and budget breakdown"
+            title="Open Budget & Expense Tracker"
           >
-            <DollarSign className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+            <DollarSign className={`w-4 h-4 shrink-0 ${urgentBudgetAlertCount > 0 ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`} />
             <div className="truncate">
-              <span className="text-stone-600 dark:text-stone-400 block text-[10px]">Bill of Materials</span>
-              <span className="font-medium font-mono tabular-nums truncate">${purchasedCost.toLocaleString()} / ${totalCost.toLocaleString()}</span>
+              <span className="text-stone-600 dark:text-stone-400 block text-[10px]">
+                {hasRecordedExpenses ? 'Actual / Planned Budget' : 'Bill of Materials'}
+                {urgentBudgetAlertCount > 0 && (
+                  <span className="text-rose-700 dark:text-rose-400 font-semibold">
+                    {' '}· {urgentBudgetAlertCount} {urgentBudgetAlertCount === 1 ? 'alert' : 'alerts'}
+                  </span>
+                )}
+              </span>
+              <span className="font-medium font-mono tabular-nums truncate">
+                {formatMoney(
+                  (hasRecordedExpenses ? budgetSummary.totalActualBase : purchasedCost) * effectiveDisplayRate,
+                  effectiveDisplayCurrency,
+                  { whole: true }
+                )}{' '}
+                /{' '}
+                {formatMoney(
+                  (hasRecordedExpenses ? budgetSummary.effectiveBudgetBase : totalCost) * effectiveDisplayRate,
+                  effectiveDisplayCurrency,
+                  { whole: true }
+                )}
+              </span>
             </div>
           </button>
         </div>
@@ -597,7 +789,19 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none border-b border-paper-300 dark:border-stone-800">
         {[
           { id: 'overview', label: 'Overview & Visuals', icon: FileText },
-          { id: 'tables', label: 'Tables & Budget', icon: Table, count: `${componentsList.length + project.materials.length}` },
+          { id: 'tables', label: 'Tables & BOM', icon: Table, count: `${componentsList.length + project.materials.length}` },
+          {
+            id: 'budget',
+            label: 'Budget & Expenses',
+            icon: Wallet,
+            count:
+              urgentBudgetAlertCount > 0
+                ? `${urgentBudgetAlertCount}!`
+                : hasRecordedExpenses
+                  ? `${Math.round(budgetSummary.spentPct)}%`
+                  : undefined,
+            alertTone: urgentBudgetAlertCount > 0,
+          },
           { id: 'layout', label: 'Layout Planner', icon: Grid2x2, count: layoutMarkerCount > 0 ? `${layoutMarkerCount}` : undefined },
           { id: 'gantt', label: 'Gantt Chart', icon: GanttChartSquare, count: ganttItemCount > 0 ? `${ganttItemCount}` : undefined },
           { id: 'schedule', label: 'Seasonal Schedule', icon: Calendar, count: `${componentsList.length}` },
@@ -623,8 +827,12 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
               <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-emerald-700 dark:text-emerald-400' : 'text-stone-500 dark:text-stone-400'}`} />
               <span>{tab.label}</span>
               {tab.count && (
-                <span className={`text-[10px] px-1.5 py-0.2 rounded-md ${
-                  isActive ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800' : 'bg-paper-200/80 dark:bg-stone-800 text-stone-700 dark:text-stone-400'
+                <span className={`text-[10px] px-1.5 py-0.2 rounded-md tabular-nums ${
+                  'alertTone' in tab && tab.alertTone
+                    ? 'bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
+                    : isActive
+                      ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                      : 'bg-paper-200/80 dark:bg-stone-800 text-stone-700 dark:text-stone-400'
                 }`}>
                   {tab.count}
                 </span>
@@ -657,9 +865,11 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           <BudgetBreakdownChart
             materials={project.materials}
             theme={theme}
+            currencyCode={effectiveDisplayCurrency}
+            exchangeRate={effectiveDisplayRate}
             compact
             onAddMaterial={() => setShowAddMaterialModal(true)}
-            onViewAllMaterials={() => setActiveTab('tables')}
+            onViewAllMaterials={() => setActiveTab('budget')}
           />
 
           {project.ideas && project.ideas.length > 0 && (
@@ -862,6 +1072,8 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           <BudgetBreakdownChart
             materials={project.materials}
             theme={theme}
+            currencyCode={effectiveDisplayCurrency}
+            exchangeRate={effectiveDisplayRate}
             selectedCategory={materialCategoryFilter}
             onSelectCategory={setMaterialCategoryFilter}
             onAddMaterial={() => setShowAddMaterialModal(true)}
@@ -875,7 +1087,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                   <span>Bill of Materials & Hardware ({filteredMaterials.length}{materialCategoryFilter !== 'all' ? ` of ${project.materials.length}` : ''})</span>
                 </h2>
                 <p className="text-xs text-stone-600 dark:text-stone-400 tabular-nums">
-                  Total Budget: ${totalCost.toLocaleString()} • Acquired: ${purchasedCost.toLocaleString()}
+                  Total Budget: {formatMoney(totalCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true })} • Acquired: {formatMoney(purchasedCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true })}
                 </p>
               </div>
 
@@ -936,7 +1148,9 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                         </span>
                       </td>
                       <td className="py-3 px-3 font-mono">{mat.quantity}</td>
-                      <td className="py-3 px-3 font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400">${mat.estimatedCost.toLocaleString()}</td>
+                      <td className="py-3 px-3 font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400">
+                        {formatMoney((mat.estimatedCost || 0) * effectiveDisplayRate, effectiveDisplayCurrency)}
+                      </td>
                       <td className="py-3 px-3 text-stone-600 dark:text-stone-400">{mat.supplierOrSource || 'Local Supply'}</td>
                       <td className="py-3 px-3 text-right">
                         <button
@@ -962,6 +1176,26 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB: DEDICATED BUDGET & EXPENSE TRACKING */}
+      {activeTab === 'budget' && (
+        <BudgetExpenseTracker
+          key={project.id}
+          project={project}
+          theme={theme}
+          exchangeRates={exchangeRates}
+          isLoadingRates={isLoadingRates}
+          ratesError={ratesError}
+          onRefreshRates={() => void loadExchangeRates(budgetConfig.baseCurrency, true)}
+          onUpdateBudgetConfig={handleUpdateBudgetConfig}
+          onSaveExpense={handleSaveExpense}
+          onDeleteExpense={handleDeleteExpense}
+          onToggleMaterialPurchased={handleToggleMaterial}
+          onUpdateMaterialEstimate={handleUpdateMaterialEstimate}
+          onChangeBaseCurrency={handleChangeBaseCurrency}
+          onOpenAddMaterial={() => setShowAddMaterialModal(true)}
+        />
       )}
 
       {/* TAB: VISUAL PROJECT LAYOUT PLANNER */}
@@ -1752,9 +1986,13 @@ let agent = AgentBuilder::new(model)
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Estimated Cost ($)</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">
+                    Estimated Cost ({budgetConfig.baseCurrency})
+                  </label>
                   <input
                     type="number"
+                    min="0"
+                    step="any"
                     value={newMaterial.estimatedCost}
                     onChange={(e) => setNewMaterial({ ...newMaterial, estimatedCost: Number(e.target.value) })}
                     className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
