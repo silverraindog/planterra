@@ -1,6 +1,6 @@
-use anyhow::Result;
-use rig::providers::gemini::{self, Gemini};
-use rig::prelude::*;
+use anyhow::{anyhow, Result};
+use rig_core::completion::CompletionRequest;
+use rig_core::providers::gemini::Gemini;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -21,29 +21,34 @@ impl RigManager {
         Self { gemini_key }
     }
 
-    /// Run an agent completion through Rig.rs using the Gemini provider
+    /// Run a completion through Rig.rs (`rig-core`) using the Gemini provider
     pub async fn prompt_gemini(&self, preamble: &str, user_prompt: &str) -> Result<RigAgentResponse> {
-        // Initialize Gemini client via Rig.rs provider module
+        let model_name = "gemini-2.5-flash";
+
+        // Initialize Gemini client via rig-core's default reqwest transport
         let client = match &self.gemini_key {
-            Some(key) => Gemini::new(key),
-            None => Gemini::from_env()?,
+            Some(key) if !key.trim().is_empty() => Gemini::new(key.as_str()),
+            _ => Gemini::from_env()?,
         };
 
-        // Select the completion model
-        let model = client.completion("gemini-2.5-flash");
+        // Build the completion request directly (AgentBuilder lives outside rig-core 0.47)
+        let mut request = CompletionRequest::new(user_prompt);
+        if !preamble.trim().is_empty() {
+            request = request.preamble(preamble);
+        }
 
-        // Build the Rig Agent with custom preamble and system context
-        let agent = AgentBuilder::new(model)
-            .preamble(preamble)
-            .build();
+        // Start the Send + 'static completion future and drop local handles before awaiting
+        let model = client.completion(model_name);
+        let call = model.call(request);
+        drop(model);
+        drop(client);
 
-        // Prompt the agent
-        let response = agent.prompt(user_prompt).await?;
+        let response = call.await.map_err(|err| anyhow!("{err}"))?;
 
         Ok(RigAgentResponse {
             provider: "Google Gemini (via rig-core)".to_string(),
-            model: "gemini-2.5-flash".to_string(),
-            output: response,
+            model: model_name.to_string(),
+            output: response.text(),
         })
     }
 }
