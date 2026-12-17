@@ -1,0 +1,161 @@
+use rusqlite::{params, Connection, Result};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectRecord {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub description: String,
+    pub location: Option<String>,
+    pub timezone: Option<String>,
+    pub hemisphere: Option<String>,
+    pub hardiness_zone: Option<String>,
+    pub dimensions: Option<String>,
+    pub summary: Option<String>,
+    pub created_at: String,
+}
+
+pub struct Database {
+    db_path: PathBuf,
+}
+
+impl Database {
+    pub fn new(path: PathBuf) -> Result<Self> {
+        let conn = Connection::open(&path)?;
+        
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                description TEXT NOT NULL,
+                location TEXT,
+                timezone TEXT,
+                hemisphere TEXT,
+                hardiness_zone TEXT,
+                dimensions TEXT,
+                summary TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS plants (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                plant_type TEXT,
+                indoor_sow TEXT,
+                direct_sow TEXT,
+                transplant TEXT,
+                harvest_bloom TEXT,
+                sunlight TEXT,
+                water_needs TEXT,
+                spacing TEXT,
+                notes TEXT,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS materials (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                item TEXT NOT NULL,
+                category TEXT,
+                quantity TEXT,
+                estimated_cost REAL,
+                purchased INTEGER DEFAULT 0,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS maintenance_tasks (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                season TEXT NOT NULL,
+                frequency TEXT,
+                instructions TEXT,
+                completed INTEGER DEFAULT 0,
+                priority TEXT,
+                target_month TEXT,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS citations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                url TEXT NOT NULL,
+                snippet TEXT,
+                source_engine TEXT,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+            "#,
+        )?;
+
+        Ok(Database { db_path: path })
+    }
+
+    pub fn get_connection(&self) -> Result<Connection> {
+        Connection::open(&self.db_path)
+    }
+
+    pub fn save_project(&self, p: &ProjectRecord) -> Result<()> {
+        let conn = self.get_connection()?;
+        conn.execute(
+            r#"
+            INSERT OR REPLACE INTO projects (
+                id, name, category, description, location, timezone,
+                hemisphere, hardiness_zone, dimensions, summary, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            "#,
+            params![
+                p.id,
+                p.name,
+                p.category,
+                p.description,
+                p.location,
+                p.timezone,
+                p.hemisphere,
+                p.hardiness_zone,
+                p.dimensions,
+                p.summary,
+                p.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_projects(&self) -> Result<Vec<ProjectRecord>> {
+        let conn = self.get_connection()?;
+        let mut stmt = conn.prepare("SELECT id, name, category, description, location, timezone, hemisphere, hardiness_zone, dimensions, summary, created_at FROM projects ORDER BY created_at DESC")?;
+        
+        let rows = stmt.query_map([], |row| {
+            Ok(ProjectRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                category: row.get(2)?,
+                description: row.get(3)?,
+                location: row.get(4)?,
+                timezone: row.get(5)?,
+                hemisphere: row.get(6)?,
+                hardiness_zone: row.get(7)?,
+                dimensions: row.get(8)?,
+                summary: row.get(9)?,
+                created_at: row.get(10)?,
+            })
+        })?;
+
+        let mut list = Vec::new();
+        for r in rows {
+            list.push(r?);
+        }
+        Ok(list)
+    }
+
+    pub fn delete_project(&self, id: &str) -> Result<()> {
+        let conn = self.get_connection()?;
+        conn.execute("DELETE FROM projects WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+}

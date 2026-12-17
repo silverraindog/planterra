@@ -1,0 +1,401 @@
+import initSqlJs, { Database } from 'sql.js';
+import { Project, ProjectComponent, MaterialItem, MaintenanceTask, Citation } from '../types/project';
+
+let dbInstance: Database | null = null;
+let isInitialized = false;
+
+const DB_STORAGE_KEY = 'planterra_sqlite_binary';
+
+export async function initSQLite(): Promise<Database> {
+  if (dbInstance && isInitialized) {
+    return dbInstance;
+  }
+
+  try {
+    const SQL = await initSqlJs({
+      locateFile: (file) => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0/${file}`,
+    });
+
+    const savedDbBase64 = localStorage.getItem(DB_STORAGE_KEY);
+    if (savedDbBase64) {
+      try {
+        const binaryString = atob(savedDbBase64);
+        const len = binaryString.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+          bytes[i] = binaryString.charCodeAt(i);
+        }
+        dbInstance = new SQL.Database(bytes);
+      } catch (err) {
+        console.warn('Could not restore saved SQLite db, creating fresh instance:', err);
+        dbInstance = new SQL.Database();
+      }
+    } else {
+      dbInstance = new SQL.Database();
+    }
+
+    createTables(dbInstance);
+    isInitialized = true;
+    return dbInstance;
+  } catch (err) {
+    console.error('Failed to init SQLite with WASM:', err);
+    throw err;
+  }
+}
+
+function createTables(db: Database) {
+  db.run(`
+    CREATE TABLE IF NOT EXISTS projects (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      description TEXT NOT NULL,
+      location TEXT,
+      timezone TEXT,
+      hemisphere TEXT,
+      climate_zone TEXT,
+      dimensions TEXT,
+      environment_conditions TEXT,
+      primary_medium TEXT,
+      is_seasonal INTEGER DEFAULT 1,
+      created_at TEXT,
+      updated_at TEXT,
+      summary TEXT,
+      construction_guide TEXT,
+      tips_pitfalls TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS components (
+      id TEXT PRIMARY KEY,
+      project_id TEXT,
+      name TEXT,
+      type TEXT,
+      primary_window TEXT,
+      secondary_window TEXT,
+      maintenance_window TEXT,
+      specifications TEXT,
+      spacing_quantity TEXT,
+      notes TEXT,
+      is_ready INTEGER DEFAULT 0,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS materials (
+      id TEXT PRIMARY KEY,
+      project_id TEXT,
+      item TEXT,
+      category TEXT,
+      quantity TEXT,
+      estimated_cost REAL,
+      purchased INTEGER DEFAULT 0,
+      supplier_source TEXT,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS maintenance_tasks (
+      id TEXT PRIMARY KEY,
+      project_id TEXT,
+      title TEXT,
+      season TEXT,
+      frequency TEXT,
+      instructions TEXT,
+      completed INTEGER DEFAULT 0,
+      priority TEXT,
+      target_month TEXT,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS citations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id TEXT,
+      title TEXT,
+      url TEXT,
+      snippet TEXT,
+      source_engine TEXT,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    );
+  `);
+  persistDatabase();
+}
+
+export function persistDatabase() {
+  if (!dbInstance) return;
+  try {
+    const binary = dbInstance.export();
+    let binaryString = '';
+    const chunkSize = 8192;
+    for (let i = 0; i < binary.length; i += chunkSize) {
+      const chunk = binary.subarray(i, Math.min(i + chunkSize, binary.length));
+      binaryString += String.fromCharCode.apply(null, Array.from(chunk));
+    }
+    const base64 = btoa(binaryString);
+    localStorage.setItem(DB_STORAGE_KEY, base64);
+  } catch (err) {
+    console.warn('Could not persist SQLite to localStorage:', err);
+  }
+}
+
+export function exportDatabaseBinary(): Uint8Array {
+  if (!dbInstance) throw new Error('Database not initialized');
+  return dbInstance.export();
+}
+
+export async function importDatabaseBinary(data: Uint8Array): Promise<void> {
+  const SQL = await initSqlJs({
+    locateFile: (file) => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0/${file}`,
+  });
+  dbInstance = new SQL.Database(data);
+  createTables(dbInstance);
+  persistDatabase();
+}
+
+export async function saveProjectToSQLite(project: Project): Promise<void> {
+  const db = await initSQLite();
+
+  db.run(
+    `INSERT OR REPLACE INTO projects (
+      id, name, category, description, location, timezone, hemisphere,
+      climate_zone, dimensions, environment_conditions, primary_medium, is_seasonal,
+      created_at, updated_at, summary, construction_guide, tips_pitfalls
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+    [
+      project.id,
+      project.name,
+      project.category,
+      project.description,
+      project.location,
+      project.timezone,
+      project.hemisphere,
+      project.hardinessZoneOrClimate || '',
+      project.dimensions,
+      project.environmentConditions || '',
+      project.primaryMedium || '',
+      project.isSeasonal ? 1 : 0,
+      project.createdAt,
+      new Date().toISOString(),
+      project.summary,
+      JSON.stringify(project.constructionGuide || []),
+      JSON.stringify(project.tipsAndPitfalls || []),
+    ]
+  );
+
+  // Clear existing child records for this project
+  db.run(`DELETE FROM components WHERE project_id = ?;`, [project.id]);
+  db.run(`DELETE FROM materials WHERE project_id = ?;`, [project.id]);
+  db.run(`DELETE FROM maintenance_tasks WHERE project_id = ?;`, [project.id]);
+  db.run(`DELETE FROM citations WHERE project_id = ?;`, [project.id]);
+
+  const componentsToSave = project.components || project.plants || [];
+
+  for (const comp of componentsToSave) {
+    db.run(
+      `INSERT INTO components (id, project_id, name, type, primary_window, secondary_window, maintenance_window, specifications, spacing_quantity, notes, is_ready)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      [
+        comp.id,
+        project.id,
+        comp.name,
+        comp.type,
+        comp.primaryWindowOrPhase || (comp as any).indoorSowWindow || '',
+        comp.secondaryWindowOrPhase || (comp as any).directSowWindow || '',
+        comp.maintenanceWindow || (comp as any).harvestOrBloomWindow || '',
+        comp.specifications || (comp as any).sunlight || '',
+        comp.spacingOrQuantity || (comp as any).spacing || '',
+        comp.notes || '',
+        comp.isReadyOrInstalled || (comp as any).isPlanted ? 1 : 0,
+      ]
+    );
+  }
+
+  for (const mat of project.materials || []) {
+    db.run(
+      `INSERT INTO materials (id, project_id, item, category, quantity, estimated_cost, purchased, supplier_source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
+      [
+        mat.id,
+        project.id,
+        mat.item,
+        mat.category,
+        mat.quantity,
+        mat.estimatedCost,
+        mat.purchased ? 1 : 0,
+        mat.supplierOrSource || '',
+      ]
+    );
+  }
+
+  for (const task of project.maintenanceTasks || []) {
+    db.run(
+      `INSERT INTO maintenance_tasks (id, project_id, title, season, frequency, instructions, completed, priority, target_month)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      [
+        task.id,
+        project.id,
+        task.title,
+        task.season,
+        task.frequency,
+        task.instructions,
+        task.completed ? 1 : 0,
+        task.priority,
+        task.targetMonth || '',
+      ]
+    );
+  }
+
+  for (const cit of project.citations || []) {
+    db.run(
+      `INSERT INTO citations (project_id, title, url, snippet, source_engine)
+       VALUES (?, ?, ?, ?, ?);`,
+      [
+        project.id,
+        cit.title,
+        cit.url,
+        cit.snippet || '',
+        cit.sourceEngine || 'Web Search',
+      ]
+    );
+  }
+
+  persistDatabase();
+}
+
+export async function getAllProjectsFromSQLite(): Promise<Project[]> {
+  const db = await initSQLite();
+  const res = db.exec(`SELECT * FROM projects ORDER BY created_at DESC;`);
+  if (!res.length || !res[0].values.length) {
+    return [];
+  }
+
+  const columns = res[0].columns;
+  const rows = res[0].values;
+  const projects: Project[] = [];
+
+  for (const row of rows) {
+    const projectObj: any = {};
+    columns.forEach((col, idx) => {
+      projectObj[col] = row[idx];
+    });
+
+    const projectId = projectObj.id;
+
+    const compRes = db.exec(`SELECT * FROM components WHERE project_id = '${projectId}';`);
+    const materialsRes = db.exec(`SELECT * FROM materials WHERE project_id = '${projectId}';`);
+    const tasksRes = db.exec(`SELECT * FROM maintenance_tasks WHERE project_id = '${projectId}';`);
+    const citationsRes = db.exec(`SELECT * FROM citations WHERE project_id = '${projectId}';`);
+
+    const components: ProjectComponent[] = (compRes.length && compRes[0].values ? compRes[0].values : []).map((cRow) => {
+      const cCols = compRes[0].columns;
+      const cObj: any = {};
+      cCols.forEach((c, idx) => (cObj[c] = cRow[idx]));
+      return {
+        id: cObj.id,
+        name: cObj.name,
+        type: cObj.type,
+        primaryWindowOrPhase: cObj.primary_window,
+        secondaryWindowOrPhase: cObj.secondary_window,
+        maintenanceWindow: cObj.maintenance_window,
+        specifications: cObj.specifications,
+        spacingOrQuantity: cObj.spacing_quantity,
+        notes: cObj.notes,
+        isReadyOrInstalled: Boolean(cObj.is_ready),
+      };
+    });
+
+    const materials: MaterialItem[] = (materialsRes.length && materialsRes[0].values ? materialsRes[0].values : []).map((mRow) => {
+      const mCols = materialsRes[0].columns;
+      const mObj: any = {};
+      mCols.forEach((c, idx) => (mObj[c] = mRow[idx]));
+      return {
+        id: mObj.id,
+        item: mObj.item,
+        category: mObj.category,
+        quantity: mObj.quantity,
+        estimatedCost: Number(mObj.estimated_cost),
+        purchased: Boolean(mObj.purchased),
+        supplierOrSource: mObj.supplier_source,
+      };
+    });
+
+    const tasks: MaintenanceTask[] = (tasksRes.length && tasksRes[0].values ? tasksRes[0].values : []).map((tRow) => {
+      const tCols = tasksRes[0].columns;
+      const tObj: any = {};
+      tCols.forEach((c, idx) => (tObj[c] = tRow[idx]));
+      return {
+        id: tObj.id,
+        title: tObj.title,
+        season: tObj.season,
+        frequency: tObj.frequency,
+        instructions: tObj.instructions,
+        completed: Boolean(tObj.completed),
+        priority: tObj.priority,
+        targetMonth: tObj.target_month,
+      };
+    });
+
+    const citations: Citation[] = (citationsRes.length && citationsRes[0].values ? citationsRes[0].values : []).map((cRow) => {
+      const cCols = citationsRes[0].columns;
+      const cObj: any = {};
+      cCols.forEach((c, idx) => (cObj[c] = cRow[idx]));
+      return {
+        title: cObj.title,
+        url: cObj.url,
+        snippet: cObj.snippet,
+        sourceEngine: cObj.source_engine,
+      };
+    });
+
+    let constructionGuide: string[] = [];
+    let tipsAndPitfalls: string[] = [];
+    try {
+      constructionGuide = JSON.parse(projectObj.construction_guide || '[]');
+      tipsAndPitfalls = JSON.parse(projectObj.tips_pitfalls || '[]');
+    } catch {
+      // fallback
+    }
+
+    projects.push({
+      id: projectObj.id,
+      name: projectObj.name,
+      category: projectObj.category,
+      description: projectObj.description,
+      location: projectObj.location,
+      timezone: projectObj.timezone,
+      hemisphere: projectObj.hemisphere,
+      hardinessZoneOrClimate: projectObj.climate_zone,
+      dimensions: projectObj.dimensions,
+      environmentConditions: projectObj.environment_conditions,
+      primaryMedium: projectObj.primary_medium,
+      isSeasonal: Boolean(projectObj.is_seasonal),
+      createdAt: projectObj.created_at,
+      updatedAt: projectObj.updated_at,
+      summary: projectObj.summary,
+      constructionGuide,
+      tipsAndPitfalls,
+      components,
+      plants: components,
+      materials,
+      maintenanceTasks: tasks,
+      citations,
+      ideas: [],
+    });
+  }
+
+  return projects;
+}
+
+export async function deleteProjectFromSQLite(projectId: string): Promise<void> {
+  const db = await initSQLite();
+  db.run(`DELETE FROM projects WHERE id = ?;`, [projectId]);
+  db.run(`DELETE FROM components WHERE project_id = ?;`, [projectId]);
+  db.run(`DELETE FROM materials WHERE project_id = ?;`, [projectId]);
+  db.run(`DELETE FROM maintenance_tasks WHERE project_id = ?;`, [projectId]);
+  db.run(`DELETE FROM citations WHERE project_id = ?;`, [projectId]);
+  persistDatabase();
+}
+
+export async function executeRawQuery(sql: string): Promise<{ columns: string[]; values: any[][] }[]> {
+  const db = await initSQLite();
+  const results = db.exec(sql);
+  persistDatabase();
+  return results;
+}

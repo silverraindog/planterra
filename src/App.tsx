@@ -1,0 +1,474 @@
+import { useState, useEffect } from 'react';
+import { Project } from './types/project';
+import { Header } from './components/Header';
+import { ProjectTabs } from './components/ProjectTabs';
+import { NewProjectModal } from './components/NewProjectModal';
+import { GoogleDriveModal } from './components/GoogleDriveModal';
+import { MCPModal } from './components/MCPModal';
+import { TauriModal } from './components/TauriModal';
+import { RigModal } from './components/RigModal';
+import {
+  initSQLite,
+  getAllProjectsFromSQLite,
+  saveProjectToSQLite,
+  deleteProjectFromSQLite
+} from './services/sqliteService';
+import { generateProjectWithAI, GenerateProjectParams } from './services/geminiService';
+import { initAuth, googleSignIn, logout } from './services/authService';
+import { uploadSQLiteToGoogleDrive } from './services/googleDriveService';
+import { User } from 'firebase/auth';
+import { Sparkles, Plus } from 'lucide-react';
+
+export default function App() {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+
+  // Modals
+  const [isNewProjectOpen, setIsNewProjectOpen] = useState(false);
+  const [isDriveModalOpen, setIsDriveModalOpen] = useState(false);
+  const [isMCPModalOpen, setIsMCPModalOpen] = useState(false);
+  const [isTauriModalOpen, setIsTauriModalOpen] = useState(false);
+  const [isRigModalOpen, setIsRigModalOpen] = useState(false);
+
+  // AI Generation state
+  const [isGenerating, setIsGenerating] = useState(false);
+
+  // Auth & Drive sync state
+  const [user, setUser] = useState<User | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [isSyncingDrive, setIsSyncingDrive] = useState(false);
+  const [driveSyncSuccess, setDriveSyncSuccess] = useState<string | null>(null);
+
+  // 1. Initialize Auth
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      (signedInUser, accessToken) => {
+        setUser(signedInUser);
+        setToken(accessToken);
+      },
+      () => {
+        setUser(null);
+        setToken(null);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
+  // 2. Initialize SQLite & Load Saved Projects
+  useEffect(() => {
+    async function loadData() {
+      try {
+        await initSQLite();
+        const saved = await getAllProjectsFromSQLite();
+        if (saved.length > 0) {
+          setProjects(saved);
+          setActiveProjectId(saved[0].id);
+        } else {
+          const initialProject = createInitialProject();
+          await saveProjectToSQLite(initialProject);
+          setProjects([initialProject]);
+          setActiveProjectId(initialProject.id);
+        }
+      } catch (err) {
+        console.error('Failed to init SQLite data:', err);
+      } finally {
+        setIsLoading(false);
+      }
+    }
+    loadData();
+  }, []);
+
+  const activeProject = projects.find(p => p.id === activeProjectId) || projects[0] || null;
+
+  // Create Project via AI Research Agent
+  const handleCreateProject = async (params: GenerateProjectParams) => {
+    setIsGenerating(true);
+    try {
+      const generated = await generateProjectWithAI(params);
+      await saveProjectToSQLite(generated);
+      setProjects(prev => [generated, ...prev]);
+      setActiveProjectId(generated.id);
+      setIsNewProjectOpen(false);
+    } catch (err: any) {
+      alert(`Project generation failed: ${err.message}`);
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  // Update Project changes (components, materials, tasks) in SQLite and React state
+  const handleUpdateProject = async (updated: Project) => {
+    setProjects(prev => prev.map(p => p.id === updated.id ? updated : p));
+    try {
+      await saveProjectToSQLite(updated);
+    } catch (err) {
+      console.error('Failed to update project in SQLite:', err);
+    }
+  };
+
+  // Delete Project from SQLite and React state
+  const handleDeleteProject = async (id: string) => {
+    try {
+      await deleteProjectFromSQLite(id);
+      const remaining = projects.filter(p => p.id !== id);
+      setProjects(remaining);
+      setActiveProjectId(remaining.length > 0 ? remaining[0].id : null);
+    } catch (err) {
+      console.error('Failed to delete project from SQLite:', err);
+    }
+  };
+
+  // Google Sign-In
+  const handleSignIn = async () => {
+    setIsLoggingIn(true);
+    try {
+      const res = await googleSignIn();
+      if (res) {
+        setUser(res.user);
+        setToken(res.accessToken);
+        setDriveSyncSuccess(`Connected as ${res.user.email}. Google Drive sync is active.`);
+        setTimeout(() => setDriveSyncSuccess(null), 5000);
+      }
+    } catch (err) {
+      console.error('Sign-in failed:', err);
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  // Google Sign-Out
+  const handleSignOut = async () => {
+    await logout();
+    setUser(null);
+    setToken(null);
+  };
+
+  // Quick Sync Database to Google Drive
+  const handleQuickSyncDrive = async () => {
+    if (!user) {
+      setIsDriveModalOpen(true);
+      return;
+    }
+    const confirmed = window.confirm(
+      'Sync local SQLite database to Google Drive? This will update the backup in your "PlanTerra Projects" folder.'
+    );
+    if (!confirmed) return;
+
+    setIsSyncingDrive(true);
+    try {
+      const res = await uploadSQLiteToGoogleDrive();
+      setDriveSyncSuccess(`Successfully synced database "${res.name}" to Google Drive at ${new Date().toLocaleTimeString()}!`);
+      setTimeout(() => setDriveSyncSuccess(null), 6000);
+    } catch (err: any) {
+      alert(`Google Drive sync error: ${err.message}`);
+    } finally {
+      setIsSyncingDrive(false);
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-stone-900 text-stone-100 flex flex-col items-center justify-center p-4">
+        <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30 animate-pulse mb-3">
+          <Sparkles className="w-6 h-6 animate-bounce" />
+        </div>
+        <p className="text-sm font-semibold text-stone-200">Initializing PlanTerra Engine...</p>
+        <p className="text-xs text-stone-400 mt-1">Mounting SQLite Database, Rig.rs Provider & MCP server</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-stone-900 text-stone-100 flex flex-col font-sans selection:bg-emerald-500/30 selection:text-emerald-300">
+      {/* Top Header */}
+      <Header
+        projects={projects}
+        activeProject={activeProject}
+        onSelectProject={(id) => setActiveProjectId(id)}
+        onOpenNewProjectModal={() => setIsNewProjectOpen(true)}
+        onOpenSQLModal={() => {}}
+        onOpenMCPModal={() => setIsMCPModalOpen(true)}
+        onOpenRigModal={() => setIsRigModalOpen(true)}
+        onOpenTauriModal={() => setIsTauriModalOpen(true)}
+        onOpenDriveModal={() => setIsDriveModalOpen(true)}
+        user={user}
+        isLoggingIn={isLoggingIn}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        isSyncingDrive={isSyncingDrive}
+        driveSyncSuccess={driveSyncSuccess}
+        onQuickSyncDrive={handleQuickSyncDrive}
+      />
+
+      {/* Main Content Area */}
+      <main className="flex-1">
+        {activeProject ? (
+          <ProjectTabs
+            project={activeProject}
+            onUpdateProject={handleUpdateProject}
+            onDeleteProject={handleDeleteProject}
+            onOpenDriveModal={() => setIsDriveModalOpen(true)}
+            onOpenRigModal={() => setIsRigModalOpen(true)}
+          />
+        ) : (
+          <div className="max-w-xl mx-auto my-20 p-8 text-center bg-stone-850/80 rounded-2xl border border-stone-800 space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-950/80 text-emerald-400 flex items-center justify-center mx-auto border border-emerald-800/80">
+              <Sparkles className="w-8 h-8" />
+            </div>
+            <h2 className="text-xl font-bold text-stone-100">No Projects Found</h2>
+            <p className="text-xs text-stone-400 max-w-sm mx-auto">
+              Create your first project across any domain (woodworking, solar, shed, pond, greenhouse, maker electronics, or garden).
+            </p>
+            <button
+              onClick={() => setIsNewProjectOpen(true)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-xl shadow-lg shadow-emerald-950/40 transition-all"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Create New Project</span>
+            </button>
+          </div>
+        )}
+      </main>
+
+      {/* Footer Info */}
+      <footer className="bg-stone-900 border-t border-stone-800/80 py-4 px-4 text-center text-[11px] text-stone-400">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-stone-300">PlanTerra</span>
+            <span>• Powered by <a href="https://rig.rs/" target="_blank" rel="noopener noreferrer" className="text-amber-400 hover:underline">Rig.rs (rig-core 0.47)</a></span>
+            <span>• MCP Multi-Engine Grounding</span>
+            <span>• SQLite Engine</span>
+            <span>• Tauri Desktop</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <button onClick={() => setIsRigModalOpen(true)} className="hover:text-amber-400 transition-colors">
+              Rig.rs Providers
+            </button>
+            <button onClick={() => setIsMCPModalOpen(true)} className="hover:text-emerald-400 transition-colors">
+              MCP Tools
+            </button>
+            <button onClick={() => setIsTauriModalOpen(true)} className="hover:text-cyan-400 transition-colors">
+              Tauri Desktop
+            </button>
+            <button onClick={() => setIsDriveModalOpen(true)} className="hover:text-sky-400 transition-colors">
+              Google Drive Cloud
+            </button>
+          </div>
+        </div>
+      </footer>
+
+      {/* Modals */}
+      <NewProjectModal
+        isOpen={isNewProjectOpen}
+        onClose={() => setIsNewProjectOpen(false)}
+        onSubmit={handleCreateProject}
+        isGenerating={isGenerating}
+      />
+
+      <GoogleDriveModal
+        isOpen={isDriveModalOpen}
+        onClose={() => setIsDriveModalOpen(false)}
+        user={user}
+        activeProject={activeProject}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        isLoggingIn={isLoggingIn}
+      />
+
+      <MCPModal
+        isOpen={isMCPModalOpen}
+        onClose={() => setIsMCPModalOpen(false)}
+      />
+
+      <RigModal
+        isOpen={isRigModalOpen}
+        onClose={() => setIsRigModalOpen(false)}
+      />
+
+      <TauriModal
+        isOpen={isTauriModalOpen}
+        onClose={() => setIsTauriModalOpen(false)}
+      />
+    </div>
+  );
+}
+
+// Initial project seed demonstrating multi-disciplinary ambiguous capabilities
+function createInitialProject(): Project {
+  return {
+    id: 'proj_timber_solar_workshop',
+    name: 'Timber-Frame Workshop & Solar Microgrid Station',
+    category: 'Carpentry & Renewable Energy',
+    description: 'A 14x20 ft timber-framed insulated workshop featuring mortise-and-tenon structural joints, a roof-mounted 3.2kW solar array with 48V LiFePO4 battery bank, gravity rainwater collection, and an integrated passive solar greenhouse bench.',
+    location: 'Temperate Region',
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    hemisphere: 'Northern',
+    hardinessZoneOrClimate: 'Temperate (Zone 7b - 8a)',
+    dimensions: '14 ft x 20 ft (280 sq ft footprint, 12 ft peak)',
+    environmentConditions: 'Outdoor gravel tamped pad / South-facing solar exposure',
+    primaryMedium: 'Rough-sawn Douglas Fir, anodized aluminum PV racking, LiFePO4 cells',
+    isSeasonal: true,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    summary: `This Timber-Frame Workshop and Solar Station is an engineered hybrid structure combining traditional heavy timber construction with an independent renewable energy microgrid. 
+
+The structural skeleton utilizes 6x6 Douglas Fir posts secured to concrete pier footings with galvanized standoff brackets to eliminate moisture wicking. A roof pitch of 35 degrees optimizes solar incidence while promoting rapid rainwater runoff into a 500-gallon catchment system. The 3.2kW photovoltaic array feeds an MPPT charge controller that maintains a 10kWh lithium iron phosphate battery bank, providing 240V split-phase power for woodworking machinery and climate control.`,
+    constructionGuide: [
+      'Step 1: Stake foundation grid, excavate 12" diameter frost-depth pier holes, pour concrete piers with galvanized standoff post bases.',
+      'Step 2: Mill and layout heavy timber 6x6 posts and 4x8 tie-beams with traditional lap and mortise-tenon joinery; raise bents and secure with temporary diagonal bracing.',
+      'Step 3: Sheathe roof deck with 5/8" tongue-and-groove CDX plywood, apply self-adhered synthetic underlayment, and install standing-seam metal roofing.',
+      'Step 4: Mount anodized aluminum solar rail mounts into structural rafters; wire 8x 400W bifacial panels in series-parallel to MPPT inverter enclosure.',
+      'Step 5: Install R-15 rockwool wall insulation, vapor barrier, interior plywood skin, and commission 48V battery safety disconnect breakers.'
+    ],
+    tipsAndPitfalls: [
+      'Never mount wood posts in direct contact with concrete—always use 1-inch elevated metal standoff brackets to prevent capillary moisture rot.',
+      'Ensure DC solar disconnect switches are positioned within arm\'s reach of the main inverter and clearly labeled for emergency shutoff.',
+      'Calculate thermal expansion tolerances when installing long metal roof panels and aluminum PV racking to prevent fastener fatigue.'
+    ],
+    components: [
+      {
+        id: 'c-1',
+        name: 'Heavy Timber 6x6 Douglas Fir Posts & Beams',
+        type: 'structural',
+        primaryWindowOrPhase: 'Phase 1 - Framing',
+        secondaryWindowOrPhase: 'Phase 2 - Joinery',
+        maintenanceWindow: 'Annual inspection',
+        specifications: '#1 Dense Kiln-Dried structural timber, oil sealed',
+        spacingOrQuantity: '8 primary columns (8 ft O.C.)',
+        notes: 'Pre-check for straightness and seal end-grain with wax emulsion to avoid checking.',
+        isReadyOrInstalled: true
+      },
+      {
+        id: 'c-2',
+        name: '400W Monocrystalline Bifacial Solar Modules',
+        type: 'electrical',
+        primaryWindowOrPhase: 'Phase 3 - Roofing',
+        secondaryWindowOrPhase: 'Phase 4 - Wiring',
+        maintenanceWindow: 'Bi-annual panel cleaning',
+        specifications: 'Voc 49.5V, Isc 10.2A, IP68 junction box',
+        spacingOrQuantity: '8 panels (3.2 kW total array)',
+        notes: 'Wire in 2 strings of 4 panels to stay safely within MPPT 250V maximum input voltage.',
+        isReadyOrInstalled: true
+      },
+      {
+        id: 'c-3',
+        name: '48V 200Ah LiFePO4 Server-Rack Battery Bank',
+        type: 'electrical',
+        primaryWindowOrPhase: 'Phase 4 - Commissioning',
+        secondaryWindowOrPhase: 'Phase 4 - Testing',
+        maintenanceWindow: 'Quarterly state-of-health audit',
+        specifications: '10.24 kWh capacity, built-in 100A smart BMS',
+        spacingOrQuantity: '2x 48V 100Ah modules in parallel',
+        notes: 'Install inside insulated, vented enclosure maintained between 10°C and 30°C.',
+        isReadyOrInstalled: false
+      },
+      {
+        id: 'c-4',
+        name: 'Rainwater First-Flush Vortex Diverter',
+        type: 'hardware',
+        primaryWindowOrPhase: 'Phase 3 - Plumbing',
+        secondaryWindowOrPhase: 'Phase 4 - Testing',
+        maintenanceWindow: 'Monthly debris cleanout',
+        specifications: '4-inch PVC dual chamber, 20-gallon initial diversion',
+        spacingOrQuantity: '1 unit per gutter downspout',
+        notes: 'Prevents roof sediment and pollen from contaminating main holding reservoir.',
+        isReadyOrInstalled: false
+      }
+    ],
+    materials: [
+      { id: 'm-1', item: 'Rough Sawn 6x6x12\' Structural Timbers', category: 'Lumber & Timber', quantity: '10 timbers', estimatedCost: 480, purchased: true, supplierOrSource: 'Local Sawmill' },
+      { id: 'm-2', item: '400W Tier-1 Bifacial Solar Panels', category: 'Electrical & Solar', quantity: '8 panels', estimatedCost: 1120, purchased: true, supplierOrSource: 'Solar Wholesale' },
+      { id: 'm-3', item: '5kW Hybrid MPPT Inverter / Charger (48V)', category: 'Electrical & Solar', quantity: '1 unit', estimatedCost: 890, purchased: false, supplierOrSource: 'Renewable Power Store' },
+      { id: 'm-4', item: '48V 100Ah Lithium Iron Phosphate Batteries', category: 'Electrical & Solar', quantity: '2 units', estimatedCost: 1600, purchased: false, supplierOrSource: 'Battery Depot' },
+      { id: 'm-5', item: 'Heavy Galvanized Timber Screws & Post Anchors', category: 'Hardware & Fasteners', quantity: '4 boxes', estimatedCost: 140, purchased: true, supplierOrSource: 'Fastener Specialty' },
+      { id: 'm-6', item: 'Standing Seam Metal Roofing (26 Gauge)', category: 'Lumber & Timber', quantity: '350 sq ft', estimatedCost: 650, purchased: false, supplierOrSource: 'Metal Supply' }
+    ],
+    maintenanceTasks: [
+      {
+        id: 't-1',
+        title: 'Spring Solar Array Cleaning & Timber Joinery Inspection',
+        season: 'Spring',
+        frequency: 'Seasonal startup',
+        instructions: 'Wash pollen and winter dust off solar glass; inspect timber joints for seasonal moisture expansion; check foundation anchor torque.',
+        completed: true,
+        priority: 'High',
+        targetMonth: 'April'
+      },
+      {
+        id: 't-2',
+        title: 'Summer Peak Generation & Ventilation Fan Audit',
+        season: 'Summer',
+        frequency: 'Monthly',
+        instructions: 'Inspect inverter exhaust fans, verify thermal dissipation around battery bank, and check gutter downspout screens before summer storms.',
+        completed: false,
+        priority: 'Medium',
+        targetMonth: 'July'
+      },
+      {
+        id: 't-3',
+        title: 'Autumn Rainwater Winterization & Roof Clearance',
+        season: 'Autumn',
+        frequency: 'Once',
+        instructions: 'Drain external rainwater diversion pipes to prevent freeze ruptures; clear fallen leaves from roof valleys and solar racking.',
+        completed: false,
+        priority: 'High',
+        targetMonth: 'October'
+      },
+      {
+        id: 't-4',
+        title: 'Winter Snow Clearing & Battery Temperature Monitoring',
+        season: 'Winter',
+        frequency: 'Monthly',
+        instructions: 'Safely sweep heavy snow accumulation from lower panel edges; verify battery internal heating pads keep cell temperature above 5°C.',
+        completed: false,
+        priority: 'High',
+        targetMonth: 'January'
+      }
+    ],
+    citations: [
+      {
+        title: 'Timber Framers Guild - Heavy Timber Structural Standards',
+        url: 'https://www.tfguild.org',
+        snippet: 'Engineering specifications for traditional mortise and tenon joinery and wind load calculations.',
+        sourceEngine: 'Timber Engineering'
+      },
+      {
+        title: 'National Renewable Energy Laboratory - Photovoltaic Sizing',
+        url: 'https://www.nrel.gov/research/re-photovoltaics.html',
+        snippet: 'Optimal panel tilt angles by latitude and battery storage round-trip efficiency models.',
+        sourceEngine: 'Renewable Standards'
+      },
+      {
+        title: 'Fine Homebuilding - Frost Footing and Structural Anchors',
+        url: 'https://www.finehomebuilding.com',
+        snippet: 'Best practices for isolated pier pads, moisture standoff brackets, and shear wall bracing.',
+        sourceEngine: 'Building Science'
+      }
+    ],
+    ideas: [
+      {
+        id: 'idea-1',
+        title: 'Timber Frame Shed & Pergola Joinery',
+        description: 'Mortise and tenon jointed cedar framing on gravel tamped footers with weather-resistant natural oil finish.',
+        imageUrl: 'https://images.unsplash.com/photo-1513694203232-719a280e022f?auto=format&fit=crop&w=1000&q=80',
+        tags: ['Timber Frame', 'Joinery', 'Cedar', 'Structural']
+      },
+      {
+        id: 'idea-2',
+        title: 'Off-Grid Photovoltaic Array & Battery Storage',
+        description: 'Roof-mounted bifacial solar panels paired with high-efficiency MPPT charge controller and 48V LiFePO4 battery rack.',
+        imageUrl: 'https://images.unsplash.com/photo-1508873696983-2df5293cb32b?auto=format&fit=crop&w=1000&q=80',
+        tags: ['Photovoltaic', 'LiFePO4', 'MPPT', 'Clean Energy']
+      },
+      {
+        id: 'idea-3',
+        title: 'Modular Custom Workshop Tool Wall & Workbench',
+        description: 'French cleat modular storage system maximizing vertical wall space for hand tools and power equipment.',
+        imageUrl: 'https://images.unsplash.com/photo-1581092335397-9583fe92d232?auto=format&fit=crop&w=1000&q=80',
+        tags: ['Workbench', 'Modular', 'Organization', 'Craftsmanship']
+      }
+    ]
+  };
+}

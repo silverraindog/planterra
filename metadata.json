@@ -1,0 +1,8 @@
+{
+  "name": "PlanTerra - Project & Garden Planner",
+  "description": "AI-powered seasonal planner with MCP search integration, SQLite database persistence, and Google Drive sync.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

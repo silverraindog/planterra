@@ -1,0 +1,34 @@
+[package]
+name = "planterra-desktop"
+version = "0.1.0"
+description = "PlanTerra - Cross-Platform MCP & Rig.rs Project Planner Desktop App"
+authors = ["PlanTerra Team"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2.0.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.0.0", features = [] }
+tauri-plugin-shell = "2.0.0"
+tauri-plugin-dialog = "2.0.0"
+tauri-plugin-fs = "2.0.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+rusqlite = { version = "0.31.0", features = ["bundled"] }
+tokio = { version = "1.38", features = ["full"] }
+reqwest = { version = "0.12", features = ["json"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "5.0"
+thiserror = "1.0"
+anyhow = "1.0"
+
+# Rig.rs - The modular Rust library for building LLM applications & agents (https://rig.rs/)
+rig-core = "0.47"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "z"
+strip = true
