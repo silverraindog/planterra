@@ -1,46 +1,68 @@
-import initSqlJs, { Database } from 'sql.js';
-import { Project, ProjectComponent, MaterialItem, MaintenanceTask, Citation } from '../types/project';
+import initSqlJs, { Database, SqlJsStatic } from 'sql.js';
+import sqlWasmUrl from 'sql.js/dist/sql-wasm-browser.wasm?url';
+import { Project, ProjectComponent, MaterialItem, MaintenanceTask, Citation, ProjectLayout, ProjectTimeline, getTaskStatus } from '../types/project';
 
 let dbInstance: Database | null = null;
 let isInitialized = false;
+let sqlJsPromise: Promise<SqlJsStatic> | null = null;
+let initPromise: Promise<Database> | null = null;
 
 const DB_STORAGE_KEY = 'planterra_sqlite_binary';
+
+function loadSqlJs(): Promise<SqlJsStatic> {
+  if (!sqlJsPromise) {
+    sqlJsPromise = initSqlJs({
+      locateFile: () => sqlWasmUrl,
+    }).catch((err) => {
+      sqlJsPromise = null;
+      throw err;
+    });
+  }
+  return sqlJsPromise;
+}
 
 export async function initSQLite(): Promise<Database> {
   if (dbInstance && isInitialized) {
     return dbInstance;
   }
+  if (initPromise) {
+    return initPromise;
+  }
 
-  try {
-    const SQL = await initSqlJs({
-      locateFile: (file) => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0/${file}`,
-    });
+  initPromise = (async () => {
+    try {
+      const SQL = await loadSqlJs();
 
-    const savedDbBase64 = localStorage.getItem(DB_STORAGE_KEY);
-    if (savedDbBase64) {
-      try {
-        const binaryString = atob(savedDbBase64);
-        const len = binaryString.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
+      const savedDbBase64 = localStorage.getItem(DB_STORAGE_KEY);
+      if (savedDbBase64) {
+        try {
+          const binaryString = atob(savedDbBase64);
+          const len = binaryString.length;
+          const bytes = new Uint8Array(len);
+          for (let i = 0; i < len; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
+          }
+          dbInstance = new SQL.Database(bytes);
+        } catch (err) {
+          console.warn('Could not restore saved SQLite db, creating fresh instance:', err);
+          dbInstance = new SQL.Database();
         }
-        dbInstance = new SQL.Database(bytes);
-      } catch (err) {
-        console.warn('Could not restore saved SQLite db, creating fresh instance:', err);
+      } else {
         dbInstance = new SQL.Database();
       }
-    } else {
-      dbInstance = new SQL.Database();
-    }
 
-    createTables(dbInstance);
-    isInitialized = true;
-    return dbInstance;
-  } catch (err) {
-    console.error('Failed to init SQLite with WASM:', err);
-    throw err;
-  }
+      createTables(dbInstance);
+      isInitialized = true;
+      return dbInstance;
+    } catch (err) {
+      console.error('Failed to init SQLite with WASM:', err);
+      throw err;
+    } finally {
+      initPromise = null;
+    }
+  })();
+
+  return initPromise;
 }
 
 function createTables(db: Database) {
@@ -62,7 +84,9 @@ function createTables(db: Database) {
       updated_at TEXT,
       summary TEXT,
       construction_guide TEXT,
-      tips_pitfalls TEXT
+      tips_pitfalls TEXT,
+      layout_json TEXT,
+      timeline_json TEXT
     );
 
     CREATE TABLE IF NOT EXISTS components (
@@ -100,6 +124,7 @@ function createTables(db: Database) {
       frequency TEXT,
       instructions TEXT,
       completed INTEGER DEFAULT 0,
+      status TEXT DEFAULT 'todo',
       priority TEXT,
       target_month TEXT,
       FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -115,6 +140,29 @@ function createTables(db: Database) {
       FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
     );
   `);
+
+  // Migrate existing SQLite databases that predate the maintenance_tasks.status column
+  const taskColsRes = db.exec(`PRAGMA table_info(maintenance_tasks);`);
+  const existingTaskCols = taskColsRes.length
+    ? taskColsRes[0].values.map((colRow) => String(colRow[1]))
+    : [];
+  if (!existingTaskCols.includes('status')) {
+    db.run(`ALTER TABLE maintenance_tasks ADD COLUMN status TEXT DEFAULT 'todo';`);
+    db.run(`UPDATE maintenance_tasks SET status = CASE WHEN completed = 1 THEN 'completed' ELSE 'todo' END;`);
+  }
+
+  // Migrate existing SQLite databases that predate the projects.layout_json column
+  const projectColsRes = db.exec(`PRAGMA table_info(projects);`);
+  const existingProjectCols = projectColsRes.length
+    ? projectColsRes[0].values.map((colRow) => String(colRow[1]))
+    : [];
+  if (!existingProjectCols.includes('layout_json')) {
+    db.run(`ALTER TABLE projects ADD COLUMN layout_json TEXT;`);
+  }
+  if (!existingProjectCols.includes('timeline_json')) {
+    db.run(`ALTER TABLE projects ADD COLUMN timeline_json TEXT;`);
+  }
+
   persistDatabase();
 }
 
@@ -141,11 +189,10 @@ export function exportDatabaseBinary(): Uint8Array {
 }
 
 export async function importDatabaseBinary(data: Uint8Array): Promise<void> {
-  const SQL = await initSqlJs({
-    locateFile: (file) => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0/${file}`,
-  });
+  const SQL = await loadSqlJs();
   dbInstance = new SQL.Database(data);
   createTables(dbInstance);
+  isInitialized = true;
   persistDatabase();
 }
 
@@ -156,8 +203,8 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
     `INSERT OR REPLACE INTO projects (
       id, name, category, description, location, timezone, hemisphere,
       climate_zone, dimensions, environment_conditions, primary_medium, is_seasonal,
-      created_at, updated_at, summary, construction_guide, tips_pitfalls
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      created_at, updated_at, summary, construction_guide, tips_pitfalls, layout_json, timeline_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
     [
       project.id,
       project.name,
@@ -176,6 +223,8 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
       project.summary,
       JSON.stringify(project.constructionGuide || []),
       JSON.stringify(project.tipsAndPitfalls || []),
+      project.layout ? JSON.stringify(project.layout) : null,
+      project.timeline ? JSON.stringify(project.timeline) : null,
     ]
   );
 
@@ -225,9 +274,10 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
   }
 
   for (const task of project.maintenanceTasks || []) {
+    const resolvedStatus = getTaskStatus(task);
     db.run(
-      `INSERT INTO maintenance_tasks (id, project_id, title, season, frequency, instructions, completed, priority, target_month)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      `INSERT INTO maintenance_tasks (id, project_id, title, season, frequency, instructions, completed, status, priority, target_month)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         task.id,
         project.id,
@@ -235,7 +285,8 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
         task.season,
         task.frequency,
         task.instructions,
-        task.completed ? 1 : 0,
+        resolvedStatus === 'completed' ? 1 : 0,
+        resolvedStatus,
         task.priority,
         task.targetMonth || '',
       ]
@@ -278,10 +329,10 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
 
     const projectId = projectObj.id;
 
-    const compRes = db.exec(`SELECT * FROM components WHERE project_id = '${projectId}';`);
-    const materialsRes = db.exec(`SELECT * FROM materials WHERE project_id = '${projectId}';`);
-    const tasksRes = db.exec(`SELECT * FROM maintenance_tasks WHERE project_id = '${projectId}';`);
-    const citationsRes = db.exec(`SELECT * FROM citations WHERE project_id = '${projectId}';`);
+    const compRes = db.exec(`SELECT * FROM components WHERE project_id = ?;`, [projectId]);
+    const materialsRes = db.exec(`SELECT * FROM materials WHERE project_id = ?;`, [projectId]);
+    const tasksRes = db.exec(`SELECT * FROM maintenance_tasks WHERE project_id = ?;`, [projectId]);
+    const citationsRes = db.exec(`SELECT * FROM citations WHERE project_id = ?;`, [projectId]);
 
     const components: ProjectComponent[] = (compRes.length && compRes[0].values ? compRes[0].values : []).map((cRow) => {
       const cCols = compRes[0].columns;
@@ -320,13 +371,18 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
       const tCols = tasksRes[0].columns;
       const tObj: any = {};
       tCols.forEach((c, idx) => (tObj[c] = tRow[idx]));
+      const resolvedStatus = getTaskStatus({
+        status: tObj.status,
+        completed: Boolean(tObj.completed),
+      });
       return {
         id: tObj.id,
         title: tObj.title,
         season: tObj.season,
         frequency: tObj.frequency,
         instructions: tObj.instructions,
-        completed: Boolean(tObj.completed),
+        completed: resolvedStatus === 'completed',
+        status: resolvedStatus,
         priority: tObj.priority,
         targetMonth: tObj.target_month,
       };
@@ -346,9 +402,23 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
 
     let constructionGuide: string[] = [];
     let tipsAndPitfalls: string[] = [];
+    let layout: ProjectLayout | undefined;
+    let timeline: ProjectTimeline | undefined;
     try {
       constructionGuide = JSON.parse(projectObj.construction_guide || '[]');
       tipsAndPitfalls = JSON.parse(projectObj.tips_pitfalls || '[]');
+      if (projectObj.layout_json) {
+        const parsed = JSON.parse(projectObj.layout_json);
+        if (parsed && typeof parsed.cols === 'number' && typeof parsed.rows === 'number' && Array.isArray(parsed.markers)) {
+          layout = parsed;
+        }
+      }
+      if (projectObj.timeline_json) {
+        const parsed = JSON.parse(projectObj.timeline_json);
+        if (parsed && typeof parsed.anchorDate === 'string' && Array.isArray(parsed.items)) {
+          timeline = parsed;
+        }
+      }
     } catch {
       // fallback
     }
@@ -375,6 +445,8 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
       plants: components,
       materials,
       maintenanceTasks: tasks,
+      ...(layout ? { layout } : {}),
+      ...(timeline ? { timeline } : {}),
       citations,
       ideas: [],
     });

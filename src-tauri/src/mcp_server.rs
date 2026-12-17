@@ -75,6 +75,19 @@ impl RustMcpServer {
                             }
                         },
                         {
+                            "name": "search_weather_forecast",
+                            "description": "Fetches 7-day weather forecasts with frost warnings and construction day ratings via geolocation or city lookup",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "latitude": { "type": "number" },
+                                    "longitude": { "type": "number" },
+                                    "location": { "type": "string" },
+                                    "projectCategory": { "type": "string" }
+                                }
+                            }
+                        },
+                        {
                             "name": "generate_seasonal_schedule",
                             "description": "Calculates hemisphere and timezone specific sowing and maintenance schedules",
                             "parameters": {
@@ -116,6 +129,12 @@ impl RustMcpServer {
                             { "title": "RHS Horticultural Advisory", "url": "https://www.rhs.org.uk" },
                             { "title": "Ecosystem Pond Guidelines", "url": "https://www.wildlifetrusts.org" }
                         ]
+                    }),
+                    "search_weather_forecast" => json!({
+                        "content": [{
+                            "type": "text",
+                            "text": "Weather forecast lookup requires the live HTTP MCP endpoint (/api/mcp) for meteorological and grounded advisory queries."
+                        }]
                     }),
                     "generate_seasonal_schedule" => json!({
                         "content": [{

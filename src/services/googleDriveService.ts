@@ -1,6 +1,6 @@
 import { getAccessToken } from './authService';
 import { exportDatabaseBinary, importDatabaseBinary } from './sqliteService';
-import { Project } from '../types/project';
+import { Project, getTaskStatus } from '../types/project';
 
 export interface DriveFileItem {
   id: string;
@@ -180,9 +180,13 @@ ${project.materials.map(m => `| ${m.item} | ${m.category} | ${m.quantity} | $${m
 **Total Estimated Cost:** $${project.materials.reduce((acc, m) => acc + (m.estimatedCost || 0), 0)}
 
 ## 6. Seasonal Maintenance Schedule
-| Season | Task | Frequency | Priority | Target Month |
-|---|---|---|---|---|
-${project.maintenanceTasks.map(t => `| ${t.season} | ${t.title} | ${t.frequency} | ${t.priority} | ${t.targetMonth || 'Any'} |`).join('\n')}
+| Season | Task | Status | Frequency | Priority | Target Month |
+|---|---|---|---|---|---|
+${project.maintenanceTasks.map(t => {
+  const s = getTaskStatus(t);
+  const label = s === 'completed' ? 'Completed' : s === 'in_progress' ? 'In Progress' : 'To Do';
+  return `| ${t.season} | ${t.title} | ${label} | ${t.frequency} | ${t.priority} | ${t.targetMonth || 'Any'} |`;
+}).join('\n')}
 
 ## 7. Research Citations & Source Links
 ${project.citations.map(c => `- [${c.title}](${c.url}) - ${c.snippet || 'Research reference'}`).join('\n')}

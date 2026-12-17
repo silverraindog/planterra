@@ -188,32 +188,30 @@ rig-core = "0.47"`
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto">
-      <div
-        className="w-full max-w-4xl bg-stone-900 border border-stone-750 rounded-2xl shadow-2xl text-stone-100 overflow-hidden my-8"
-        style={{ backgroundColor: '#1c1917' }}
-      >
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/45 dark:bg-black/75 backdrop-blur-sm overflow-y-auto">
+      <div className="w-full max-w-4xl bg-paper-50 dark:bg-stone-900 border border-paper-300 dark:border-stone-750 rounded-2xl shadow-2xl text-stone-900 dark:text-stone-100 overflow-hidden my-8">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-stone-800 flex items-center justify-between bg-stone-850/50">
+        <div className="px-6 py-4 border-b border-paper-300 dark:border-stone-800 flex items-center justify-between bg-paper-100/80 dark:bg-stone-850/50">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-cyan-500/20 text-cyan-400 flex items-center justify-center border border-cyan-500/30">
+            <div className="w-8 h-8 rounded-lg bg-cyan-100 dark:bg-cyan-500/20 text-cyan-700 dark:text-cyan-400 flex items-center justify-center border border-cyan-200 dark:border-cyan-500/30">
               <Monitor className="w-4 h-4" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-stone-100">Cross-Platform Desktop & GitHub Actions Matrix</h2>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-400 border border-cyan-800">
+                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100">Cross-Platform Desktop &amp; GitHub Actions Matrix</h2>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-50 dark:bg-cyan-950 text-cyan-800 dark:text-cyan-400 border border-cyan-200 dark:border-cyan-800">
                   Tauri v2 • SemVer 2.0.0
                 </span>
               </div>
-              <p className="text-xs text-stone-400">
+              <p className="text-xs text-stone-600 dark:text-stone-400">
                 Automated multi-platform CI/CD compiling 3 platform releases (Windows, Linux, macOS)
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 text-stone-400 hover:text-stone-200 hover:bg-stone-800 rounded-lg transition-colors"
+            className="p-1.5 text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200 hover:bg-paper-200 dark:hover:bg-stone-800 rounded-lg transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -224,15 +222,15 @@ rig-core = "0.47"`
           {/* 3 Platform Targets Matrix */}
           <div>
             <div className="flex items-center justify-between mb-2">
-              <span className="font-bold text-stone-200 flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-cyan-400" />
+              <span className="font-bold text-stone-900 dark:text-stone-200 flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-400" />
                 Compiled Platform Deliverables (3 Files)
               </span>
               <a
                 href="https://semver.org/"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[11px] text-amber-400 hover:underline flex items-center gap-1"
+                className="text-[11px] text-amber-700 dark:text-amber-400 hover:underline flex items-center gap-1"
               >
                 <span>Semantic Versioning Spec</span>
                 <ExternalLink className="w-2.5 h-2.5" />
@@ -240,72 +238,72 @@ rig-core = "0.47"`
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="p-3.5 bg-stone-850 rounded-xl border border-stone-800 hover:border-cyan-500/40 transition-colors">
+              <div className="p-3.5 bg-paper-100/80 dark:bg-stone-850 rounded-xl border border-paper-300 dark:border-stone-800 hover:border-cyan-500/50 transition-colors">
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-stone-400 text-[10px] uppercase font-mono">1. Windows Target</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 font-mono">x86_64</span>
+                  <span className="text-stone-600 dark:text-stone-400 text-[10px] uppercase font-mono">1. Windows Target</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950 text-cyan-800 dark:text-cyan-300 border border-cyan-200 dark:border-transparent font-mono">x86_64</span>
                 </div>
-                <span className="font-bold text-stone-200 block text-xs">PlanTerra Setup (.msi & .exe)</span>
-                <p className="text-[11px] text-stone-400 mt-1">
-                  Compiled on <code className="text-stone-300">windows-latest</code> runner via WiX & NSIS bundlers.
+                <span className="font-bold text-stone-900 dark:text-stone-200 block text-xs">PlanTerra Setup (.msi &amp; .exe)</span>
+                <p className="text-[11px] text-stone-600 dark:text-stone-400 mt-1">
+                  Compiled on <code className="text-stone-800 dark:text-stone-300">windows-latest</code> runner via WiX &amp; NSIS bundlers.
                 </p>
               </div>
 
-              <div className="p-3.5 bg-stone-850 rounded-xl border border-stone-800 hover:border-cyan-500/40 transition-colors">
+              <div className="p-3.5 bg-paper-100/80 dark:bg-stone-850 rounded-xl border border-paper-300 dark:border-stone-800 hover:border-cyan-500/50 transition-colors">
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-stone-400 text-[10px] uppercase font-mono">2. Linux Target</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 font-mono">x86_64</span>
+                  <span className="text-stone-600 dark:text-stone-400 text-[10px] uppercase font-mono">2. Linux Target</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950 text-cyan-800 dark:text-cyan-300 border border-cyan-200 dark:border-transparent font-mono">x86_64</span>
                 </div>
-                <span className="font-bold text-stone-200 block text-xs">PlanTerra (.AppImage & .deb)</span>
-                <p className="text-[11px] text-stone-400 mt-1">
-                  Compiled on <code className="text-stone-300">ubuntu-22.04</code> with WebKit2GTK and AppIndicator.
+                <span className="font-bold text-stone-900 dark:text-stone-200 block text-xs">PlanTerra (.AppImage &amp; .deb)</span>
+                <p className="text-[11px] text-stone-600 dark:text-stone-400 mt-1">
+                  Compiled on <code className="text-stone-800 dark:text-stone-300">ubuntu-22.04</code> with WebKit2GTK and AppIndicator.
                 </p>
               </div>
 
-              <div className="p-3.5 bg-stone-850 rounded-xl border border-stone-800 hover:border-cyan-500/40 transition-colors">
+              <div className="p-3.5 bg-paper-100/80 dark:bg-stone-850 rounded-xl border border-paper-300 dark:border-stone-800 hover:border-cyan-500/50 transition-colors">
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-stone-400 text-[10px] uppercase font-mono">3. macOS Target</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 font-mono">Universal</span>
+                  <span className="text-stone-600 dark:text-stone-400 text-[10px] uppercase font-mono">3. macOS Target</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950 text-cyan-800 dark:text-cyan-300 border border-cyan-200 dark:border-transparent font-mono">Universal</span>
                 </div>
-                <span className="font-bold text-stone-200 block text-xs">PlanTerra (.dmg & .app)</span>
-                <p className="text-[11px] text-stone-400 mt-1">
-                  Compiled on <code className="text-stone-300">macos-latest</code> for Apple Silicon & Intel.
+                <span className="font-bold text-stone-900 dark:text-stone-200 block text-xs">PlanTerra (.dmg &amp; .app)</span>
+                <p className="text-[11px] text-stone-600 dark:text-stone-400 mt-1">
+                  Compiled on <code className="text-stone-800 dark:text-stone-300">macos-latest</code> for Apple Silicon &amp; Intel.
                 </p>
               </div>
             </div>
           </div>
 
           {/* SemVer Version Bumper & Release Instructions */}
-          <div className="p-4 bg-stone-850 rounded-xl border border-stone-800 space-y-2.5">
-            <h3 className="font-bold text-stone-200 flex items-center gap-1.5">
-              <Tag className="w-3.5 h-3.5 text-amber-400" />
-              Automated SemVer Bumping & Release Trigger
+          <div className="p-4 bg-paper-100/70 dark:bg-stone-850 rounded-xl border border-paper-300 dark:border-stone-800 space-y-2.5">
+            <h3 className="font-bold text-stone-900 dark:text-stone-200 flex items-center gap-1.5">
+              <Tag className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              Automated SemVer Bumping &amp; Release Trigger
             </h3>
-            <p className="text-[11px] text-stone-400">
-              Run any of these commands to increment the version according to <a href="https://semver.org/" target="_blank" rel="noopener noreferrer" className="text-amber-400 underline">Semantic Versioning 2.0.0</a> (MAJOR.MINOR.PATCH) and sync all config files:
+            <p className="text-[11px] text-stone-600 dark:text-stone-400">
+              Run any of these commands to increment the version according to <a href="https://semver.org/" target="_blank" rel="noopener noreferrer" className="text-amber-700 dark:text-amber-400 underline">Semantic Versioning 2.0.0</a> (MAJOR.MINOR.PATCH) and sync all config files:
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <div className="p-2.5 bg-black/60 rounded-lg font-mono text-[11px] border border-stone-800">
-                <span className="text-stone-400 block text-[10px]">Bugfixes / Tweaks</span>
-                <span className="text-emerald-400 font-bold">npm run release:patch</span>
+              <div className="p-2.5 bg-paper-200/80 dark:bg-black/60 rounded-lg font-mono text-[11px] border border-paper-300 dark:border-stone-800">
+                <span className="text-stone-600 dark:text-stone-400 block text-[10px]">Bugfixes / Tweaks</span>
+                <span className="text-emerald-800 dark:text-emerald-400 font-bold">npm run release:patch</span>
                 <span className="text-stone-500 block text-[10px] mt-0.5">1.0.0 → 1.0.1</span>
               </div>
-              <div className="p-2.5 bg-black/60 rounded-lg font-mono text-[11px] border border-stone-800">
-                <span className="text-stone-400 block text-[10px]">New Backward-Compatible Features</span>
-                <span className="text-sky-400 font-bold">npm run release:minor</span>
+              <div className="p-2.5 bg-paper-200/80 dark:bg-black/60 rounded-lg font-mono text-[11px] border border-paper-300 dark:border-stone-800">
+                <span className="text-stone-600 dark:text-stone-400 block text-[10px]">New Backward-Compatible Features</span>
+                <span className="text-sky-800 dark:text-sky-400 font-bold">npm run release:minor</span>
                 <span className="text-stone-500 block text-[10px] mt-0.5">1.0.1 → 1.1.0</span>
               </div>
-              <div className="p-2.5 bg-black/60 rounded-lg font-mono text-[11px] border border-stone-800">
-                <span className="text-stone-400 block text-[10px]">Breaking Architecture Changes</span>
-                <span className="text-amber-400 font-bold">npm run release:major</span>
+              <div className="p-2.5 bg-paper-200/80 dark:bg-black/60 rounded-lg font-mono text-[11px] border border-paper-300 dark:border-stone-800">
+                <span className="text-stone-600 dark:text-stone-400 block text-[10px]">Breaking Architecture Changes</span>
+                <span className="text-amber-800 dark:text-amber-400 font-bold">npm run release:major</span>
                 <span className="text-stone-500 block text-[10px] mt-0.5">1.1.0 → 2.0.0</span>
               </div>
             </div>
 
-            <div className="p-2.5 bg-black/60 rounded-lg font-mono text-[11px] text-stone-300 border border-stone-800">
+            <div className="p-2.5 bg-paper-200/80 dark:bg-black/60 rounded-lg font-mono text-[11px] text-stone-700 dark:text-stone-300 border border-paper-300 dark:border-stone-800">
               <span className="text-stone-500"># Pushing git tags triggers the GitHub Actions matrix build:</span>{"\n"}
-              <span className="text-cyan-400">git tag -a v1.0.0 -m "Release v1.0.0" && git push origin main --tags</span>
+              <span className="text-cyan-800 dark:text-cyan-400">git tag -a v1.0.0 -m "Release v1.0.0" &amp;&amp; git push origin main --tags</span>
             </div>
           </div>
 
@@ -322,11 +320,12 @@ rig-core = "0.47"`
                 ].map((f) => (
                   <button
                     key={f.id}
+                    type="button"
                     onClick={() => setSelectedFile(f.id as any)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono transition-colors ${
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono transition-colors border ${
                       selectedFile === f.id
-                        ? 'bg-cyan-950 text-cyan-300 border border-cyan-800'
-                        : 'text-stone-400 hover:text-stone-200 bg-stone-800'
+                        ? 'bg-cyan-50 dark:bg-cyan-950 text-cyan-800 dark:text-cyan-300 border-cyan-300 dark:border-cyan-800'
+                        : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200 bg-white dark:bg-stone-800 border-paper-300 dark:border-transparent'
                     }`}
                   >
                     {f.label}
@@ -335,15 +334,16 @@ rig-core = "0.47"`
               </div>
 
               <button
+                type="button"
                 onClick={handleCopyCode}
-                className="flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300"
+                className="flex items-center gap-1 text-[11px] text-cyan-700 dark:text-cyan-400 hover:text-cyan-800 dark:hover:text-cyan-300"
               >
-                {copiedCode ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                {copiedCode ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
                 <span>{copiedCode ? 'Copied' : 'Copy'}</span>
               </button>
             </div>
 
-            <pre className="p-4 bg-black/70 rounded-xl font-mono text-[11px] text-cyan-300 overflow-x-auto max-h-64 border border-stone-800">
+            <pre className="p-4 bg-paper-200/80 dark:bg-black/70 rounded-xl font-mono text-[11px] text-stone-800 dark:text-cyan-300 overflow-x-auto max-h-64 border border-paper-300 dark:border-stone-800">
               {fileSnippets[selectedFile]}
             </pre>
           </div>

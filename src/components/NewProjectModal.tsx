@@ -174,28 +174,26 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto">
-      <div
-        className="w-full max-w-2xl bg-stone-900 border border-stone-750 rounded-2xl shadow-2xl text-stone-100 overflow-hidden my-8"
-        style={{ backgroundColor: '#1c1917' }}
-      >
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/45 dark:bg-black/75 backdrop-blur-sm overflow-y-auto">
+      <div className="w-full max-w-2xl bg-paper-50 dark:bg-stone-900 border border-paper-300 dark:border-stone-750 rounded-2xl shadow-2xl text-stone-900 dark:text-stone-100 overflow-hidden my-8">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-stone-800 flex items-center justify-between bg-stone-850/50">
+        <div className="px-6 py-4 border-b border-paper-300 dark:border-stone-800 flex items-center justify-between bg-paper-100/80 dark:bg-stone-850/50">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30">
+            <div className="w-8 h-8 rounded-lg bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 flex items-center justify-center border border-emerald-200 dark:border-emerald-500/30">
               <Sparkles className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-stone-100">Create New Project Plan</h2>
-              <p className="text-xs text-stone-400">
+              <h2 className="text-base font-bold text-stone-900 dark:text-stone-100">Create New Project Plan</h2>
+              <p className="text-xs text-stone-600 dark:text-stone-400">
                 Rig.rs agent researches any engineering, crafting, outdoor, or biological project
               </p>
             </div>
           </div>
           {!isGenerating && (
             <button
+              type="button"
               onClick={onClose}
-              className="p-1.5 text-stone-400 hover:text-stone-200 hover:bg-stone-800 rounded-lg transition-colors"
+              className="p-1.5 text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200 hover:bg-paper-200 dark:hover:bg-stone-800 rounded-lg transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
@@ -206,33 +204,33 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
         {isGenerating ? (
           <div className="p-8 sm:p-12 text-center flex flex-col items-center justify-center space-y-6">
             <div className="relative">
-              <div className="w-16 h-16 rounded-2xl bg-emerald-950/60 border border-emerald-500/40 flex items-center justify-center animate-pulse">
-                <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
+              <div className="w-16 h-16 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-500/40 flex items-center justify-center animate-pulse">
+                <Loader2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 animate-spin" />
               </div>
-              <Cpu className="w-5 h-5 text-amber-400 absolute -top-1 -right-1 animate-bounce" />
+              <Cpu className="w-5 h-5 text-amber-600 dark:text-amber-400 absolute -top-1 -right-1 animate-bounce" />
             </div>
 
             <div>
-              <h3 className="text-lg font-bold text-stone-100">Synthesizing Project Specifications</h3>
-              <p className="text-xs text-stone-400 mt-1 max-w-sm mx-auto">
+              <h3 className="text-lg font-bold text-stone-900 dark:text-stone-100">Synthesizing Project Specifications</h3>
+              <p className="text-xs text-stone-600 dark:text-stone-400 mt-1 max-w-sm mx-auto">
                 MCP server is querying multi-engine technical data, verified citations, and weather constraints.
               </p>
             </div>
 
-            <div className="w-full max-w-md bg-stone-800/80 rounded-xl p-4 border border-stone-700/80 text-left space-y-2.5">
+            <div className="w-full max-w-md bg-paper-100 dark:bg-stone-800/80 rounded-xl p-4 border border-paper-300 dark:border-stone-700/80 text-left space-y-2.5">
               {stepsText.map((step, idx) => {
                 const isPassed = generationStep > idx;
                 const isCurrent = generationStep === idx;
                 return (
                   <div key={idx} className="flex items-center gap-2.5 text-xs">
                     {isPassed ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     ) : isCurrent ? (
-                      <Loader2 className="w-4 h-4 text-amber-400 animate-spin shrink-0" />
+                      <Loader2 className="w-4 h-4 text-amber-600 dark:text-amber-400 animate-spin shrink-0" />
                     ) : (
-                      <div className="w-4 h-4 rounded-full border border-stone-600 shrink-0" />
+                      <div className="w-4 h-4 rounded-full border border-stone-400 dark:border-stone-600 shrink-0" />
                     )}
-                    <span className={isCurrent ? 'text-amber-300 font-medium' : isPassed ? 'text-stone-300' : 'text-stone-400'}>
+                    <span className={isCurrent ? 'text-amber-800 dark:text-amber-300 font-medium' : isPassed ? 'text-stone-800 dark:text-stone-300' : 'text-stone-500 dark:text-stone-400'}>
                       {step}
                     </span>
                   </div>
@@ -244,8 +242,8 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
           <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
             {/* Quick Inspiration Presets across domains */}
             <div>
-              <label className="text-xs font-semibold text-stone-300 mb-2 flex items-center gap-1.5">
-                <Wand2 className="w-3.5 h-3.5 text-amber-400" />
+              <label className="text-xs font-semibold text-stone-800 dark:text-stone-300 mb-2 flex items-center gap-1.5">
+                <Wand2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                 Inspiration Presets (Any Domain / Ambiguous)
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -254,12 +252,12 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                     key={idx}
                     type="button"
                     onClick={() => handleApplyTemplate(tmpl)}
-                    className="p-2.5 text-left rounded-xl bg-stone-800/70 hover:bg-stone-700/70 border border-stone-700/80 hover:border-emerald-500/50 transition-all text-xs group"
+                    className="p-2.5 text-left rounded-xl bg-white hover:bg-paper-100 dark:bg-stone-800/70 dark:hover:bg-stone-700/70 border border-paper-300 dark:border-stone-700/80 hover:border-emerald-500/60 transition-all text-xs group"
                   >
-                    <div className="font-semibold text-stone-200 group-hover:text-emerald-300 truncate">
+                    <div className="font-semibold text-stone-800 dark:text-stone-200 group-hover:text-emerald-700 dark:group-hover:text-emerald-300 truncate">
                       {tmpl.name}
                     </div>
-                    <div className="text-[10px] text-stone-400 mt-0.5 truncate">{tmpl.category}</div>
+                    <div className="text-[10px] text-stone-600 dark:text-stone-400 mt-0.5 truncate">{tmpl.category}</div>
                   </button>
                 ))}
               </div>
@@ -268,7 +266,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
             {/* Basic Info: Title & Domain Category */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-stone-300 mb-1">
+                <label className="block text-xs font-medium text-stone-800 dark:text-stone-300 mb-1">
                   Project Title *
                 </label>
                 <input
@@ -277,35 +275,35 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                   placeholder="e.g. Timber Frame Woodworking Shed or Solar Microgrid"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 placeholder-stone-400 focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-stone-300 mb-1">
+                <label className="block text-xs font-medium text-stone-800 dark:text-stone-300 mb-1">
                   Domain / Category
                 </label>
                 <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
-                  className="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
                 >
-                  <option value="Carpentry & Workshop">Carpentry & Workshop</option>
-                  <option value="Renewable Energy & Solar">Renewable Energy & Solar</option>
-                  <option value="Rainwater & Greywater">Rainwater & Greywater</option>
-                  <option value="Pond & Water Feature">Pond & Water Feature</option>
-                  <option value="Garden & Agriculture">Garden & Agriculture</option>
-                  <option value="Greenhouse & Microclimate">Greenhouse & Microclimate</option>
-                  <option value="Home Automation & IoT">Home Automation & IoT</option>
-                  <option value="Custom Maker & Engineering">Custom Maker & Engineering</option>
+                  <option value="Carpentry & Workshop">Carpentry &amp; Workshop</option>
+                  <option value="Renewable Energy & Solar">Renewable Energy &amp; Solar</option>
+                  <option value="Rainwater & Greywater">Rainwater &amp; Greywater</option>
+                  <option value="Pond & Water Feature">Pond &amp; Water Feature</option>
+                  <option value="Garden & Agriculture">Garden &amp; Agriculture</option>
+                  <option value="Greenhouse & Microclimate">Greenhouse &amp; Microclimate</option>
+                  <option value="Home Automation & IoT">Home Automation &amp; IoT</option>
+                  <option value="Custom Maker & Engineering">Custom Maker &amp; Engineering</option>
                 </select>
               </div>
             </div>
 
             {/* Detailed Description */}
             <div>
-              <label className="block text-xs font-medium text-stone-300 mb-1">
-                Project Vision & Scope *
+              <label className="block text-xs font-medium text-stone-800 dark:text-stone-300 mb-1">
+                Project Vision &amp; Scope *
               </label>
               <textarea
                 required
@@ -313,21 +311,21 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                 placeholder="Describe what you plan to build or create, operational requirements, materials preferences, and constraints..."
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                className="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 placeholder-stone-400 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
               />
             </div>
 
             {/* Location & Timezone (For Seasonal Weather Awareness) */}
-            <div className="bg-stone-850/60 p-3.5 rounded-xl border border-stone-750 space-y-3">
+            <div className="bg-paper-100/80 dark:bg-stone-850/60 p-3.5 rounded-xl border border-paper-300 dark:border-stone-750 space-y-3">
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-200">
-                  <Compass className="w-3.5 h-3.5 text-sky-400" />
-                  <span>Geographic Context & Seasonal Timezone</span>
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-800 dark:text-stone-200">
+                  <Compass className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>Geographic Context &amp; Seasonal Timezone</span>
                 </div>
                 <button
                   type="button"
                   onClick={handleDetectLocation}
-                  className="text-[11px] text-sky-400 hover:text-sky-300 font-medium flex items-center gap-1"
+                  className="text-[11px] text-sky-700 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300 font-medium flex items-center gap-1"
                 >
                   <MapPin className="w-3 h-3" />
                   Auto-Detect GPS
@@ -336,8 +334,8 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1 flex items-center gap-1">
-                    <MapPin className="w-3 h-3 text-stone-400" />
+                  <label className="text-[11px] text-stone-600 dark:text-stone-400 mb-1 flex items-center gap-1">
+                    <MapPin className="w-3 h-3 text-stone-500 dark:text-stone-400" />
                     Location
                   </label>
                   <input
@@ -345,35 +343,35 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                     placeholder="e.g. London or Johannesburg"
                     value={location}
                     onChange={(e) => setLocation(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none focus:border-sky-500"
+                    className="w-full px-2.5 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-sky-600 dark:focus:border-sky-500"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1 flex items-center gap-1">
-                    <Clock className="w-3 h-3 text-stone-400" />
+                  <label className="text-[11px] text-stone-600 dark:text-stone-400 mb-1 flex items-center gap-1">
+                    <Clock className="w-3 h-3 text-stone-500 dark:text-stone-400" />
                     Timezone
                   </label>
                   <input
                     type="text"
                     value={timezone}
                     onChange={(e) => setTimezone(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none focus:border-sky-500"
+                    className="w-full px-2.5 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-sky-600 dark:focus:border-sky-500"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1">
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">
                     Hemisphere (Reverses Seasons)
                   </label>
-                  <div className="flex rounded-lg overflow-hidden border border-stone-700 text-xs">
+                  <div className="flex rounded-lg overflow-hidden border border-paper-300 dark:border-stone-700 text-xs">
                     <button
                       type="button"
                       onClick={() => setHemisphere('Northern')}
                       className={`flex-1 py-1.5 text-center transition-colors ${
                         hemisphere === 'Northern'
                           ? 'bg-sky-600 text-white font-medium'
-                          : 'bg-stone-800 text-stone-400 hover:text-stone-200'
+                          : 'bg-white dark:bg-stone-800 text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
                       }`}
                     >
                       North (US/EU)
@@ -384,7 +382,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                       className={`flex-1 py-1.5 text-center transition-colors ${
                         hemisphere === 'Southern'
                           ? 'bg-amber-600 text-white font-medium'
-                          : 'bg-stone-800 text-stone-400 hover:text-stone-200'
+                          : 'bg-white dark:bg-stone-800 text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
                       }`}
                     >
                       South (ZA/AU)
@@ -397,8 +395,8 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
             {/* Dimensions, Space & Primary Medium */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-medium text-stone-300 mb-1 flex items-center gap-1">
-                  <Layers className="w-3.5 h-3.5 text-emerald-400" />
+                <label className="text-xs font-medium text-stone-800 dark:text-stone-300 mb-1 flex items-center gap-1">
+                  <Layers className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
                   Dimensions / Scale
                 </label>
                 <input
@@ -406,13 +404,13 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                   value={dimensions}
                   onChange={(e) => setDimensions(e.target.value)}
                   placeholder="e.g. 12x16 ft or 5kW capacity"
-                  className="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-stone-300 mb-1 flex items-center gap-1">
-                  <Wrench className="w-3.5 h-3.5 text-amber-400" />
+                <label className="text-xs font-medium text-stone-800 dark:text-stone-300 mb-1 flex items-center gap-1">
+                  <Wrench className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                   Environment / Conditions
                 </label>
                 <input
@@ -420,13 +418,13 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                   value={environmentConditions}
                   onChange={(e) => setEnvironmentConditions(e.target.value)}
                   placeholder="e.g. Outdoor pad, unheated shed, full sun"
-                  className="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-stone-300 mb-1 flex items-center gap-1">
-                  <Droplet className="w-3.5 h-3.5 text-teal-400" />
+                <label className="text-xs font-medium text-stone-800 dark:text-stone-300 mb-1 flex items-center gap-1">
+                  <Droplet className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
                   Primary Medium / Substrate
                 </label>
                 <input
@@ -434,32 +432,32 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                   value={primaryMedium}
                   onChange={(e) => setPrimaryMedium(e.target.value)}
                   placeholder="e.g. Timber, solar PV, freshwater, loam"
-                  className="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 dark:focus:border-emerald-500"
                 />
               </div>
             </div>
 
             {/* MCP & Rig.rs Banner */}
-            <div className="bg-emerald-950/40 border border-emerald-800/60 rounded-xl p-3 flex items-start gap-2.5 text-xs text-emerald-300">
-              <Search className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-xl p-3 flex items-start gap-2.5 text-xs text-emerald-800 dark:text-emerald-300">
+              <Search className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
               <div>
-                <span className="font-semibold text-emerald-200">Rig.rs & MCP Multi-Engine Search Active:</span> The agent will consult Google Search and technical domain databases to synthesize a project blueprint with verified citations and seasonal schedules.
+                <span className="font-semibold text-emerald-900 dark:text-emerald-200">Rig.rs &amp; MCP Multi-Engine Search Active:</span> The agent will consult Google Search and technical domain databases to synthesize a project blueprint with verified citations and seasonal schedules.
               </div>
             </div>
 
             {/* Footer Buttons */}
-            <div className="pt-3 border-t border-stone-800 flex items-center justify-end gap-3">
+            <div className="pt-3 border-t border-paper-300 dark:border-stone-800 flex items-center justify-end gap-3">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 text-xs font-medium text-stone-400 hover:text-stone-200 transition-colors"
+                className="px-4 py-2 text-xs font-medium text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200 transition-colors"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={!name.trim() || !description.trim()}
-                className="flex items-center gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white font-medium text-xs px-5 py-2.5 rounded-xl shadow-lg shadow-emerald-950/50 transition-all hover:scale-[1.01]"
+                className="flex items-center gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white font-medium text-xs px-5 py-2.5 rounded-xl shadow-md shadow-emerald-600/20 dark:shadow-emerald-950/50 transition-all hover:scale-[1.01]"
               >
                 <Sparkles className="w-4 h-4" />
                 Generate Project Blueprint

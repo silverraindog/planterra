@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Project } from './types/project';
+import { Project, createDefaultTimeline } from './types/project';
 import { Header } from './components/Header';
 import { ProjectTabs } from './components/ProjectTabs';
 import { NewProjectModal } from './components/NewProjectModal';
@@ -20,10 +20,33 @@ import { uploadSQLiteToGoogleDrive } from './services/googleDriveService';
 import { User } from 'firebase/auth';
 import { Sparkles, Plus } from 'lucide-react';
 
+const THEME_STORAGE_KEY = 'planterra_theme';
+export type AppTheme = 'dark' | 'light';
+
 export default function App() {
+  const [theme, setTheme] = useState<AppTheme>(() => {
+    try {
+      return localStorage.getItem(THEME_STORAGE_KEY) === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [theme]);
+
+  const handleToggleTheme = () => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
 
   // Modals
   const [isNewProjectOpen, setIsNewProjectOpen] = useState(false);
@@ -172,18 +195,18 @@ export default function App() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-stone-900 text-stone-100 flex flex-col items-center justify-center p-4">
-        <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30 animate-pulse mb-3">
+      <div className="min-h-screen bg-paper-100 text-stone-900 dark:bg-stone-900 dark:text-stone-100 flex flex-col items-center justify-center p-4 transition-colors duration-150">
+        <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400 flex items-center justify-center border border-emerald-200 dark:border-emerald-500/30 animate-pulse mb-3">
           <Sparkles className="w-6 h-6 animate-bounce" />
         </div>
-        <p className="text-sm font-semibold text-stone-200">Initializing PlanTerra Engine...</p>
-        <p className="text-xs text-stone-400 mt-1">Mounting SQLite Database, Rig.rs Provider & MCP server</p>
+        <p className="text-sm font-semibold text-stone-800 dark:text-stone-200">Initializing PlanTerra Engine...</p>
+        <p className="text-xs text-stone-600 dark:text-stone-400 mt-1">Mounting SQLite Database, Rig.rs Provider & MCP server</p>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-stone-900 text-stone-100 flex flex-col font-sans selection:bg-emerald-500/30 selection:text-emerald-300">
+    <div className="min-h-screen bg-paper-100 text-stone-900 dark:bg-stone-900 dark:text-stone-100 flex flex-col font-sans selection:bg-emerald-500/25 selection:text-emerald-900 dark:selection:bg-emerald-500/30 dark:selection:text-emerald-300 transition-colors duration-150">
       {/* Top Header */}
       <Header
         projects={projects}
@@ -202,6 +225,8 @@ export default function App() {
         isSyncingDrive={isSyncingDrive}
         driveSyncSuccess={driveSyncSuccess}
         onQuickSyncDrive={handleQuickSyncDrive}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
       />
 
       {/* Main Content Area */}
@@ -209,6 +234,7 @@ export default function App() {
         {activeProject ? (
           <ProjectTabs
             project={activeProject}
+            theme={theme}
             onUpdateProject={handleUpdateProject}
             onDeleteProject={handleDeleteProject}
             onOpenDriveModal={() => setIsDriveModalOpen(true)}
@@ -216,17 +242,17 @@ export default function App() {
             onOpenExportModal={() => setIsExportModalOpen(true)}
           />
         ) : (
-          <div className="max-w-xl mx-auto my-20 p-8 text-center bg-stone-850/80 rounded-2xl border border-stone-800 space-y-4">
-            <div className="w-14 h-14 rounded-2xl bg-emerald-950/80 text-emerald-400 flex items-center justify-center mx-auto border border-emerald-800/80">
+          <div className="max-w-xl mx-auto my-20 p-8 text-center bg-paper-50 dark:bg-stone-850/80 rounded-2xl border border-paper-300 dark:border-stone-800 shadow-sm dark:shadow-none space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-400 flex items-center justify-center mx-auto border border-emerald-200 dark:border-emerald-800/80">
               <Sparkles className="w-8 h-8" />
             </div>
-            <h2 className="text-xl font-bold text-stone-100">No Projects Found</h2>
-            <p className="text-xs text-stone-400 max-w-sm mx-auto">
+            <h2 className="text-xl font-bold text-stone-900 dark:text-stone-100">No Projects Found</h2>
+            <p className="text-xs text-stone-600 dark:text-stone-400 max-w-sm mx-auto">
               Create your first project across any domain (woodworking, solar, shed, pond, greenhouse, maker electronics, or garden).
             </p>
             <button
               onClick={() => setIsNewProjectOpen(true)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-xl shadow-lg shadow-emerald-950/40 transition-all"
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-xl shadow-md shadow-emerald-600/20 dark:shadow-emerald-950/40 transition-all"
             >
               <Plus className="w-4 h-4" />
               <span>Create New Project</span>
@@ -236,26 +262,26 @@ export default function App() {
       </main>
 
       {/* Footer Info */}
-      <footer className="bg-stone-900 border-t border-stone-800/80 py-4 px-4 text-center text-[11px] text-stone-400">
+      <footer className="bg-paper-50 dark:bg-stone-900 border-t border-paper-300 dark:border-stone-800/80 py-4 px-4 text-center text-[11px] text-stone-600 dark:text-stone-400 transition-colors duration-150">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-stone-300">PlanTerra</span>
-            <span>• Powered by <a href="https://rig.rs/" target="_blank" rel="noopener noreferrer" className="text-amber-400 hover:underline">Rig.rs (rig-core 0.47)</a></span>
+          <div className="flex items-center gap-2 flex-wrap justify-center">
+            <span className="font-semibold text-stone-800 dark:text-stone-300">PlanTerra</span>
+            <span>• Powered by <a href="https://rig.rs/" target="_blank" rel="noopener noreferrer" className="text-amber-700 dark:text-amber-400 hover:underline">Rig.rs (rig-core 0.47)</a></span>
             <span>• MCP Multi-Engine Grounding</span>
             <span>• SQLite Engine</span>
             <span>• Tauri Desktop</span>
           </div>
-          <div className="flex items-center gap-3">
-            <button onClick={() => setIsRigModalOpen(true)} className="hover:text-amber-400 transition-colors">
+          <div className="flex items-center gap-3 flex-wrap justify-center">
+            <button onClick={() => setIsRigModalOpen(true)} className="hover:text-amber-700 dark:hover:text-amber-400 transition-colors">
               Rig.rs Providers
             </button>
-            <button onClick={() => setIsMCPModalOpen(true)} className="hover:text-emerald-400 transition-colors">
+            <button onClick={() => setIsMCPModalOpen(true)} className="hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
               MCP Tools
             </button>
-            <button onClick={() => setIsTauriModalOpen(true)} className="hover:text-cyan-400 transition-colors">
+            <button onClick={() => setIsTauriModalOpen(true)} className="hover:text-cyan-700 dark:hover:text-cyan-400 transition-colors">
               Tauri Desktop
             </button>
-            <button onClick={() => setIsDriveModalOpen(true)} className="hover:text-sky-400 transition-colors">
+            <button onClick={() => setIsDriveModalOpen(true)} className="hover:text-sky-700 dark:hover:text-sky-400 transition-colors">
               Google Drive Cloud
             </button>
           </div>
@@ -308,7 +334,7 @@ export default function App() {
 
 // Initial project seed demonstrating multi-disciplinary ambiguous capabilities
 function createInitialProject(): Project {
-  return {
+  const seed: Project = {
     id: 'proj_timber_solar_workshop',
     name: 'Timber-Frame Workshop & Solar Microgrid Station',
     category: 'Carpentry & Renewable Energy',
@@ -394,8 +420,28 @@ The structural skeleton utilizes 6x6 Douglas Fir posts secured to concrete pier 
       { id: 'm-3', item: '5kW Hybrid MPPT Inverter / Charger (48V)', category: 'Electrical & Solar', quantity: '1 unit', estimatedCost: 890, purchased: false, supplierOrSource: 'Renewable Power Store' },
       { id: 'm-4', item: '48V 100Ah Lithium Iron Phosphate Batteries', category: 'Electrical & Solar', quantity: '2 units', estimatedCost: 1600, purchased: false, supplierOrSource: 'Battery Depot' },
       { id: 'm-5', item: 'Heavy Galvanized Timber Screws & Post Anchors', category: 'Hardware & Fasteners', quantity: '4 boxes', estimatedCost: 140, purchased: true, supplierOrSource: 'Fastener Specialty' },
-      { id: 'm-6', item: 'Standing Seam Metal Roofing (26 Gauge)', category: 'Lumber & Timber', quantity: '350 sq ft', estimatedCost: 650, purchased: false, supplierOrSource: 'Metal Supply' }
+      { id: 'm-6', item: 'Standing Seam Metal Roofing (26 Gauge)', category: 'Lumber & Timber', quantity: '350 sq ft', estimatedCost: 650, purchased: false, supplierOrSource: 'Metal Supply' },
+      { id: 'm-7', item: 'First-Flush Vortex Diverter & 4" PVC Piping', category: 'Plumbing & Piping', quantity: '1 kit', estimatedCost: 185, purchased: false, supplierOrSource: 'Irrigation Supply' },
+      { id: 'm-8', item: 'Exterior Timber Oil & End-Grain Sealer', category: 'Finishes & Sealants', quantity: '2 gal', estimatedCost: 95, purchased: false, supplierOrSource: 'Woodcraft Hardware' }
     ],
+    layout: {
+      cols: 20,
+      rows: 14,
+      cellSize: 1,
+      unit: 'ft',
+      showLabels: true,
+      showCoordinates: true,
+      markers: [
+        { id: 'lm-post-nw', componentId: 'c-1', label: 'NW 6×6 Post', category: 'structural', x: 1, y: 1, width: 1, height: 1, shape: 'circle', color: 'amber', notes: 'Pier footing with standoff base' },
+        { id: 'lm-post-ne', componentId: 'c-1', label: 'NE 6×6 Post', category: 'structural', x: 18, y: 1, width: 1, height: 1, shape: 'circle', color: 'amber', notes: 'Pier footing with standoff base' },
+        { id: 'lm-post-sw', componentId: 'c-1', label: 'SW 6×6 Post', category: 'structural', x: 1, y: 12, width: 1, height: 1, shape: 'circle', color: 'amber', notes: 'Pier footing with standoff base' },
+        { id: 'lm-post-se', componentId: 'c-1', label: 'SE 6×6 Post', category: 'structural', x: 18, y: 12, width: 1, height: 1, shape: 'circle', color: 'amber', notes: 'Pier footing with standoff base' },
+        { id: 'lm-solar-a', componentId: 'c-2', label: 'Solar Array String A', category: 'electrical', x: 4, y: 8, width: 6, height: 3, shape: 'square', color: 'sky', notes: '4× 400W panels (south roof slope)' },
+        { id: 'lm-solar-b', componentId: 'c-2', label: 'Solar Array String B', category: 'electrical', x: 11, y: 8, width: 6, height: 3, shape: 'square', color: 'sky', notes: '4× 400W panels (south roof slope)' },
+        { id: 'lm-battery', componentId: 'c-3', label: '48V Battery & MPPT', category: 'electrical', x: 2, y: 3, width: 3, height: 2, shape: 'square', color: 'emerald', notes: 'Insulated enclosure, 10–30°C' },
+        { id: 'lm-rain', componentId: 'c-4', label: 'Rainwater Diverter', category: 'hardware', x: 16, y: 3, width: 2, height: 2, shape: 'square', color: 'teal', notes: 'Downspout vortex + 20 gal flush' },
+      ],
+    },
     maintenanceTasks: [
       {
         id: 't-1',
@@ -404,6 +450,7 @@ The structural skeleton utilizes 6x6 Douglas Fir posts secured to concrete pier 
         frequency: 'Seasonal startup',
         instructions: 'Wash pollen and winter dust off solar glass; inspect timber joints for seasonal moisture expansion; check foundation anchor torque.',
         completed: true,
+        status: 'completed',
         priority: 'High',
         targetMonth: 'April'
       },
@@ -414,6 +461,7 @@ The structural skeleton utilizes 6x6 Douglas Fir posts secured to concrete pier 
         frequency: 'Monthly',
         instructions: 'Inspect inverter exhaust fans, verify thermal dissipation around battery bank, and check gutter downspout screens before summer storms.',
         completed: false,
+        status: 'in_progress',
         priority: 'Medium',
         targetMonth: 'July'
       },
@@ -424,6 +472,7 @@ The structural skeleton utilizes 6x6 Douglas Fir posts secured to concrete pier 
         frequency: 'Once',
         instructions: 'Drain external rainwater diversion pipes to prevent freeze ruptures; clear fallen leaves from roof valleys and solar racking.',
         completed: false,
+        status: 'todo',
         priority: 'High',
         targetMonth: 'October'
       },
@@ -434,6 +483,7 @@ The structural skeleton utilizes 6x6 Douglas Fir posts secured to concrete pier 
         frequency: 'Monthly',
         instructions: 'Safely sweep heavy snow accumulation from lower panel edges; verify battery internal heating pads keep cell temperature above 5°C.',
         completed: false,
+        status: 'todo',
         priority: 'High',
         targetMonth: 'January'
       }
@@ -481,5 +531,9 @@ The structural skeleton utilizes 6x6 Douglas Fir posts secured to concrete pier 
         tags: ['Workbench', 'Modular', 'Organization', 'Craftsmanship']
       }
     ]
+  };
+  return {
+    ...seed,
+    timeline: createDefaultTimeline(seed, { leadOffsetDays: -14 }),
   };
 }

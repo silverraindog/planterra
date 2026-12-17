@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import { Project } from '../types/project';
+import { Project, getTaskStatus } from '../types/project';
 
 export interface ExportOptions {
   includeSummary: boolean;
@@ -90,7 +90,13 @@ export function generateMarkdownReport(project: Project, options: ExportOptions 
     md += `| Season | Task | Frequency | Priority | Target Window | Status |\n`;
     md += `|:---|:---|:---|:---:|:---:|:---:|\n`;
     project.maintenanceTasks.forEach((t) => {
-      const status = t.completed ? '✅ Done' : '⚪ Open';
+      const taskStatus = getTaskStatus(t);
+      const status =
+        taskStatus === 'completed'
+          ? 'Completed'
+          : taskStatus === 'in_progress'
+            ? 'In Progress'
+            : 'To Do';
       md += `| **${t.season}** | ${t.title} | ${t.frequency} | ${t.priority} | ${t.targetMonth || 'Seasonal'} | ${status} |\n`;
     });
     md += `\n`;
@@ -373,7 +379,14 @@ export async function downloadPdfReport(project: Project, options: ExportOptions
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
       doc.setTextColor(30, 41, 59);
-      doc.text(`[${t.season}] ${t.title} (${t.priority} Priority • ${t.frequency})`, margin + 6, y);
+      const taskStatus = getTaskStatus(t);
+      const statusLabel =
+        taskStatus === 'completed'
+          ? 'Completed'
+          : taskStatus === 'in_progress'
+            ? 'In Progress'
+            : 'To Do';
+      doc.text(`[${t.season}] ${t.title} (${statusLabel} • ${t.priority} Priority • ${t.frequency})`, margin + 6, y);
       y += 11;
 
       doc.setFont('helvetica', 'normal');

@@ -1,5 +1,10 @@
-import React, { useState } from 'react';
-import { Project, ProjectComponent, MaterialItem, MaintenanceTask, Citation } from '../types/project';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Project, ProjectComponent, MaterialItem, MaintenanceTask, Citation, TaskStatus, ProjectLayout, ProjectTimeline, WeatherForecast, getTaskStatus } from '../types/project';
+import { MaintenanceKanbanBoard } from './MaintenanceKanbanBoard';
+import { ProjectLayoutPlanner } from './ProjectLayoutPlanner';
+import { BudgetBreakdownChart } from './BudgetBreakdownChart';
+import { WeatherForecastWidget } from './WeatherForecastWidget';
+import { ProjectGanttChart } from './ProjectGanttChart';
 import {
   FileText,
   Table,
@@ -28,13 +33,18 @@ import {
   Search,
   Cpu,
   Layers,
-  FileDown
+  FileDown,
+  Columns3,
+  LayoutGrid,
+  Grid2x2,
+  GanttChartSquare
 } from 'lucide-react';
 import { executeRawQuery, exportDatabaseBinary, importDatabaseBinary } from '../services/sqliteService';
 import { callMCPMethod } from '../services/geminiService';
 
 interface ProjectTabsProps {
   project: Project;
+  theme?: 'dark' | 'light';
   onUpdateProject: (updated: Project) => void;
   onDeleteProject: (id: string) => void;
   onOpenDriveModal: () => void;
@@ -44,13 +54,15 @@ interface ProjectTabsProps {
 
 export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   project,
+  theme = 'dark',
   onUpdateProject,
   onDeleteProject,
   onOpenDriveModal,
   onOpenRigModal,
   onOpenExportModal,
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'tables' | 'schedule' | 'maintenance' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'tables' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
+  const [weatherForecast, setWeatherForecast] = useState<WeatherForecast | null>(null);
 
   // Components table filter & add state
   const componentsList = project.components || project.plants || [];
@@ -67,8 +79,14 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
     notes: ''
   });
 
-  // Materials add state
+  // Materials filter & add state
+  const [materialCategoryFilter, setMaterialCategoryFilter] = useState<string>('all');
   const [showAddMaterialModal, setShowAddMaterialModal] = useState(false);
+
+  useEffect(() => {
+    setMaterialCategoryFilter('all');
+    setWeatherForecast(null);
+  }, [project.id]);
   const [newMaterial, setNewMaterial] = useState<Partial<MaterialItem>>({
     item: '',
     category: 'Hardware & Fasteners',
@@ -77,13 +95,15 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
     supplierOrSource: ''
   });
 
-  // Task add state
+  // Maintenance view & task add state
+  const [maintenanceView, setMaintenanceView] = useState<'kanban' | 'seasonal'>('kanban');
   const [showAddTaskModal, setShowAddTaskModal] = useState(false);
   const [newTask, setNewTask] = useState<Partial<MaintenanceTask>>({
     title: '',
     season: 'Spring',
     frequency: 'Monthly',
     priority: 'Medium',
+    status: 'todo',
     instructions: '',
     targetMonth: ''
   });
@@ -103,12 +123,106 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   // Mutators
   const handleToggleComponent = (compId: string) => {
     const updated = componentsList.map(c => c.id === compId ? { ...c, isReadyOrInstalled: !c.isReadyOrInstalled } : c);
-    onUpdateProject({ ...project, components: updated, plants: updated });
+    const toggled = updated.find(c => c.id === compId);
+    const updatedTimeline =
+      project.timeline && toggled
+        ? {
+            ...project.timeline,
+            items: project.timeline.items.map((item) =>
+              item.linkedComponentId === compId
+                ? {
+                    ...item,
+                    progress: toggled.isReadyOrInstalled ? 100 : 0,
+                    color: toggled.isReadyOrInstalled ? ('emerald' as const) : item.color,
+                  }
+                : item
+            ),
+          }
+        : undefined;
+    onUpdateProject({
+      ...project,
+      components: updated,
+      plants: updated,
+      ...(updatedTimeline ? { timeline: updatedTimeline } : {}),
+    });
   };
 
   const handleDeleteComponent = (compId: string) => {
     const updated = componentsList.filter(c => c.id !== compId);
-    onUpdateProject({ ...project, components: updated, plants: updated });
+    const updatedLayout = project.layout
+      ? {
+          ...project.layout,
+          markers: project.layout.markers.map((m) =>
+            m.componentId === compId ? { ...m, componentId: undefined } : m
+          ),
+        }
+      : undefined;
+    const updatedTimeline = project.timeline
+      ? {
+          ...project.timeline,
+          items: project.timeline.items.map((item) =>
+            item.linkedComponentId === compId ? { ...item, linkedComponentId: undefined } : item
+          ),
+        }
+      : undefined;
+    onUpdateProject({
+      ...project,
+      components: updated,
+      plants: updated,
+      ...(updatedLayout ? { layout: updatedLayout } : {}),
+      ...(updatedTimeline ? { timeline: updatedTimeline } : {}),
+    });
+  };
+
+  const handleUpdateLayout = (layout: ProjectLayout) => {
+    onUpdateProject({ ...project, layout });
+  };
+
+  const handleUpdateTimeline = (timeline: ProjectTimeline) => {
+    // Keep linked component delivery readiness & maintenance task status aligned
+    const milestoneByComp = new Map(
+      timeline.items.filter((i) => i.linkedComponentId).map((i) => [i.linkedComponentId!, i])
+    );
+    const itemByTask = new Map(
+      timeline.items.filter((i) => i.linkedTaskId).map((i) => [i.linkedTaskId!, i])
+    );
+
+    const nextComponents = componentsList.map((comp) => {
+      const linked = milestoneByComp.get(comp.id);
+      if (!linked || linked.kind !== 'milestone') return comp;
+      const shouldBeReady = linked.progress >= 100;
+      return Boolean(comp.isReadyOrInstalled) === shouldBeReady
+        ? comp
+        : { ...comp, isReadyOrInstalled: shouldBeReady };
+    });
+
+    const nextTasks = project.maintenanceTasks.map((task) => {
+      const linked = itemByTask.get(task.id);
+      if (!linked) return task;
+      const nextStatus: TaskStatus =
+        linked.progress >= 100 ? 'completed' : linked.progress > 0 ? 'in_progress' : 'todo';
+      const curStatus = getTaskStatus(task);
+      return curStatus === nextStatus
+        ? task
+        : { ...task, status: nextStatus, completed: nextStatus === 'completed' };
+    });
+
+    onUpdateProject({
+      ...project,
+      components: nextComponents,
+      plants: nextComponents,
+      maintenanceTasks: nextTasks,
+      timeline,
+    });
+  };
+
+  const handleApplyWeatherLocation = (payload: { location: string; timezone: string; hemisphere: 'Northern' | 'Southern' }) => {
+    onUpdateProject({
+      ...project,
+      location: payload.location,
+      timezone: payload.timezone,
+      hemisphere: payload.hemisphere,
+    });
   };
 
   const handleAddComponent = (e: React.FormEvent) => {
@@ -159,32 +273,113 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
     setNewMaterial({ item: '', category: 'Hardware & Fasteners', estimatedCost: 20 });
   };
 
+  const syncTimelineWithTasks = (tasks: MaintenanceTask[]): ProjectTimeline | undefined => {
+    if (!project.timeline) return undefined;
+    const taskMap = new Map(tasks.map((t) => [t.id, t]));
+    return {
+      ...project.timeline,
+      items: project.timeline.items.map((item) => {
+        if (!item.linkedTaskId) return item;
+        const task = taskMap.get(item.linkedTaskId);
+        if (!task) return { ...item, linkedTaskId: undefined };
+        const st = getTaskStatus(task);
+        const nextProgress = st === 'completed' ? 100 : st === 'in_progress' ? 50 : 0;
+        return item.progress === nextProgress ? item : { ...item, progress: nextProgress };
+      }),
+    };
+  };
+
   const handleToggleTask = (taskId: string) => {
-    const updatedTasks = project.maintenanceTasks.map(t => t.id === taskId ? { ...t, completed: !t.completed } : t);
-    onUpdateProject({ ...project, maintenanceTasks: updatedTasks });
+    const updatedTasks = project.maintenanceTasks.map((t) => {
+      if (t.id !== taskId) return t;
+      const nextStatus: TaskStatus = getTaskStatus(t) === 'completed' ? 'todo' : 'completed';
+      return { ...t, status: nextStatus, completed: nextStatus === 'completed' };
+    });
+    const updatedTimeline = syncTimelineWithTasks(updatedTasks);
+    onUpdateProject({ ...project, maintenanceTasks: updatedTasks, ...(updatedTimeline ? { timeline: updatedTimeline } : {}) });
+  };
+
+  const handleMoveTask = (taskId: string, targetStatus: TaskStatus, beforeTaskId?: string) => {
+    const existing = project.maintenanceTasks.find((t) => t.id === taskId);
+    if (!existing) return;
+
+    const updatedTask: MaintenanceTask = {
+      ...existing,
+      status: targetStatus,
+      completed: targetStatus === 'completed',
+    };
+
+    const remaining = project.maintenanceTasks.filter((t) => t.id !== taskId);
+    let nextTasks: MaintenanceTask[];
+    if (beforeTaskId && beforeTaskId !== taskId) {
+      const insertIdx = remaining.findIndex((t) => t.id === beforeTaskId);
+      nextTasks =
+        insertIdx !== -1
+          ? [...remaining.slice(0, insertIdx), updatedTask, ...remaining.slice(insertIdx)]
+          : [...remaining, updatedTask];
+    } else {
+      nextTasks = [...remaining, updatedTask];
+    }
+
+    const unchanged =
+      nextTasks.length === project.maintenanceTasks.length &&
+      nextTasks.every(
+        (task, idx) =>
+          task.id === project.maintenanceTasks[idx].id &&
+          getTaskStatus(task) === getTaskStatus(project.maintenanceTasks[idx]) &&
+          task.completed === project.maintenanceTasks[idx].completed
+      );
+    if (unchanged) return;
+
+    const updatedTimeline = syncTimelineWithTasks(nextTasks);
+    onUpdateProject({ ...project, maintenanceTasks: nextTasks, ...(updatedTimeline ? { timeline: updatedTimeline } : {}) });
+  };
+
+  const handleOpenAddTask = (initialStatus: TaskStatus = 'todo') => {
+    setNewTask({
+      title: '',
+      season: 'Spring',
+      frequency: 'Monthly',
+      priority: 'Medium',
+      status: initialStatus,
+      instructions: '',
+      targetMonth: '',
+    });
+    setShowAddTaskModal(true);
   };
 
   const handleDeleteTask = (taskId: string) => {
     const updatedTasks = project.maintenanceTasks.filter(t => t.id !== taskId);
-    onUpdateProject({ ...project, maintenanceTasks: updatedTasks });
+    const updatedTimeline = syncTimelineWithTasks(updatedTasks);
+    onUpdateProject({ ...project, maintenanceTasks: updatedTasks, ...(updatedTimeline ? { timeline: updatedTimeline } : {}) });
   };
 
   const handleAddTask = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTask.title) return;
+    const status: TaskStatus = newTask.status || 'todo';
     const task: MaintenanceTask = {
       id: `t-${Date.now()}`,
       title: newTask.title,
       season: newTask.season || 'Spring',
       frequency: newTask.frequency || 'Monthly',
       instructions: newTask.instructions || '',
-      completed: false,
+      status,
+      completed: status === 'completed',
       priority: newTask.priority || 'Medium',
       targetMonth: newTask.targetMonth || ''
     };
     onUpdateProject({ ...project, maintenanceTasks: [...project.maintenanceTasks, task] });
     setShowAddTaskModal(false);
-    setNewTask({ title: '', season: 'Spring', priority: 'Medium' });
+    setNewTask({
+      title: '',
+      season: 'Spring',
+      frequency: 'Monthly',
+      priority: 'Medium',
+      status: 'todo',
+      instructions: '',
+      targetMonth: ''
+    });
   };
 
   // SQL execution
@@ -239,7 +434,10 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
         name: mcpSelectedTool,
         arguments: {
           query: mcpQueryInput,
+          location: mcpQueryInput || project.location,
           category: project.category,
+          projectName: project.name,
+          projectCategory: project.category,
           timezone: project.timezone
         }
       });
@@ -267,39 +465,59 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
 
   const totalCost = project.materials.reduce((sum, m) => sum + (m.estimatedCost || 0), 0);
   const purchasedCost = project.materials.filter(m => m.purchased).reduce((sum, m) => sum + (m.estimatedCost || 0), 0);
-  const completedTasks = project.maintenanceTasks.filter(t => t.completed).length;
+  const materialCategories = useMemo(
+    () => Array.from(new Set(project.materials.map((m) => (m.category || 'Other').trim() || 'Other'))).sort(),
+    [project.materials]
+  );
+  useEffect(() => {
+    if (materialCategoryFilter !== 'all' && !materialCategories.includes(materialCategoryFilter)) {
+      setMaterialCategoryFilter('all');
+    }
+  }, [materialCategories, materialCategoryFilter]);
+  const filteredMaterials = useMemo(
+    () =>
+      materialCategoryFilter === 'all'
+        ? project.materials
+        : project.materials.filter((m) => ((m.category || 'Other').trim() || 'Other') === materialCategoryFilter),
+    [materialCategoryFilter, project.materials]
+  );
+  const completedTasks = project.maintenanceTasks.filter(t => getTaskStatus(t) === 'completed').length;
   const totalTasks = project.maintenanceTasks.length;
   const tasksPercent = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+  const layoutMarkerCount = project.layout?.markers.length ?? 0;
+  const ganttItemCount =
+    project.timeline?.items.length ??
+    (project.constructionGuide?.length || 0) + componentsList.length + project.maintenanceTasks.length;
 
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
       {/* Project Hero Header */}
-      <div className="bg-stone-850/90 rounded-2xl border border-stone-800 p-5 sm:p-6 shadow-xl relative overflow-hidden">
-        <div className="absolute top-0 right-0 -mr-16 -mt-16 w-64 h-64 bg-emerald-500/5 rounded-full blur-3xl pointer-events-none" />
+      <div className="bg-paper-50 dark:bg-stone-850/90 rounded-2xl border border-paper-300 dark:border-stone-800 p-5 sm:p-6 shadow-sm dark:shadow-xl relative overflow-hidden">
+        <div className="absolute top-0 right-0 -mr-16 -mt-16 w-64 h-64 bg-emerald-500/10 dark:bg-emerald-500/5 rounded-full blur-3xl pointer-events-none" />
 
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2.5 flex-wrap">
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-950/90 text-emerald-300 border border-emerald-800">
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/90 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
                 {project.category}
               </span>
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-sky-950/80 text-sky-300 border border-sky-800">
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-sky-50 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
                 {project.hemisphere} Hemisphere
               </span>
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-950/80 text-amber-300 border border-amber-800">
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
                 Rig.rs Powered
               </span>
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-stone-800 text-stone-300 border border-stone-700">
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-paper-200/80 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border border-paper-300 dark:border-stone-700">
                 {project.hardinessZoneOrClimate || 'Temperate'}
               </span>
             </div>
 
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-100 mt-2 tracking-tight">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 dark:text-stone-100 mt-2 tracking-tight">
               {project.name}
             </h1>
-            <p className="text-xs sm:text-sm text-stone-400 mt-1 max-w-2xl line-clamp-2">
+            <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-400 mt-1 max-w-2xl line-clamp-2">
               {project.description}
             </p>
           </div>
@@ -307,7 +525,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
             <button
               onClick={onOpenExportModal}
-              className="flex items-center gap-1.5 px-3 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-950/40 transition-all hover:scale-[1.02] active:scale-[0.98]"
+              className="flex items-center gap-1.5 px-3 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-600/20 dark:shadow-emerald-950/40 transition-all hover:scale-[1.02] active:scale-[0.98]"
               title="Export Report to Markdown or PDF"
             >
               <FileDown className="w-3.5 h-3.5" />
@@ -315,7 +533,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             </button>
             <button
               onClick={onOpenDriveModal}
-              className="flex items-center gap-1.5 px-3 py-2 bg-stone-800 hover:bg-stone-750 text-sky-400 border border-stone-700 rounded-xl text-xs font-medium transition-colors"
+              className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-750 text-sky-700 dark:text-sky-400 border border-paper-300 dark:border-stone-700 rounded-xl text-xs font-medium transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Drive Sync</span>
@@ -326,7 +544,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                   onDeleteProject(project.id);
                 }
               }}
-              className="p-2 text-stone-400 hover:text-rose-400 hover:bg-rose-950/30 rounded-xl border border-transparent hover:border-rose-900/50 transition-colors"
+              className="p-2 text-stone-500 dark:text-stone-400 hover:text-rose-700 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-xl border border-transparent hover:border-rose-200 dark:hover:border-rose-900/50 transition-colors"
               title="Delete Project"
             >
               <Trash2 className="w-4 h-4" />
@@ -335,48 +553,55 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
         </div>
 
         {/* Environmental & Medium Specs Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-4 border-t border-stone-800/80 text-xs">
-          <div className="flex items-center gap-2 text-stone-300">
-            <Compass className="w-4 h-4 text-sky-400 shrink-0" />
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-4 border-t border-paper-300 dark:border-stone-800/80 text-xs">
+          <div className="flex items-center gap-2 text-stone-800 dark:text-stone-300">
+            <Compass className="w-4 h-4 text-sky-700 dark:text-sky-400 shrink-0" />
             <div className="truncate">
-              <span className="text-stone-400 block text-[10px]">Location / Timezone</span>
+              <span className="text-stone-600 dark:text-stone-400 block text-[10px]">Location / Timezone</span>
               <span className="font-medium truncate">{project.location} ({project.timezone})</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-stone-300">
-            <Sun className="w-4 h-4 text-amber-400 shrink-0" />
+          <div className="flex items-center gap-2 text-stone-800 dark:text-stone-300">
+            <Sun className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
             <div className="truncate">
-              <span className="text-stone-400 block text-[10px]">Environment / Space</span>
+              <span className="text-stone-600 dark:text-stone-400 block text-[10px]">Environment / Space</span>
               <span className="font-medium truncate">{project.environmentConditions}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-stone-300">
-            <Droplet className="w-4 h-4 text-teal-400 shrink-0" />
+          <div className="flex items-center gap-2 text-stone-800 dark:text-stone-300">
+            <Droplet className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
             <div className="truncate">
-              <span className="text-stone-400 block text-[10px]">Primary Medium</span>
+              <span className="text-stone-600 dark:text-stone-400 block text-[10px]">Primary Medium</span>
               <span className="font-medium truncate">{project.primaryMedium}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-stone-300">
-            <DollarSign className="w-4 h-4 text-emerald-400 shrink-0" />
+          <button
+            type="button"
+            onClick={() => setActiveTab('tables')}
+            className="flex items-center gap-2 text-stone-800 dark:text-stone-300 text-left rounded-lg -m-1 p-1 hover:bg-paper-200/60 dark:hover:bg-stone-800/60 transition-colors"
+            title="View Bill of Materials and budget breakdown"
+          >
+            <DollarSign className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
             <div className="truncate">
-              <span className="text-stone-400 block text-[10px]">Bill of Materials</span>
-              <span className="font-medium truncate">${purchasedCost} / ${totalCost}</span>
+              <span className="text-stone-600 dark:text-stone-400 block text-[10px]">Bill of Materials</span>
+              <span className="font-medium font-mono tabular-nums truncate">${purchasedCost.toLocaleString()} / ${totalCost.toLocaleString()}</span>
             </div>
-          </div>
+          </button>
         </div>
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none border-b border-stone-800">
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none border-b border-paper-300 dark:border-stone-800">
         {[
           { id: 'overview', label: 'Overview & Visuals', icon: FileText },
-          { id: 'tables', label: 'Dynamic Tables', icon: Table, count: `${componentsList.length + project.materials.length}` },
+          { id: 'tables', label: 'Tables & Budget', icon: Table, count: `${componentsList.length + project.materials.length}` },
+          { id: 'layout', label: 'Layout Planner', icon: Grid2x2, count: layoutMarkerCount > 0 ? `${layoutMarkerCount}` : undefined },
+          { id: 'gantt', label: 'Gantt Chart', icon: GanttChartSquare, count: ganttItemCount > 0 ? `${ganttItemCount}` : undefined },
           { id: 'schedule', label: 'Seasonal Schedule', icon: Calendar, count: `${componentsList.length}` },
-          { id: 'maintenance', label: 'Operational Reminders', icon: CheckSquare, count: `${tasksPercent}%` },
+          { id: 'maintenance', label: 'Maintenance Tasks', icon: CheckSquare, count: `${tasksPercent}%` },
           { id: 'guide', label: 'Implementation Guide', icon: Wrench },
           { id: 'sqlite', label: 'SQLite Console', icon: Database },
           { id: 'mcp', label: 'MCP Inspector', icon: Terminal },
@@ -391,15 +616,15 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
               onClick={() => setActiveTab(tab.id as any)}
               className={`flex items-center gap-2 px-3.5 py-2.5 rounded-t-xl text-xs font-semibold whitespace-nowrap transition-all border-b-2 ${
                 isActive
-                  ? 'bg-stone-800/80 text-emerald-400 border-emerald-500 shadow-sm'
-                  : 'text-stone-400 hover:text-stone-200 hover:bg-stone-850/50 border-transparent'
+                  ? 'bg-paper-50 dark:bg-stone-800/80 text-emerald-700 dark:text-emerald-400 border-emerald-600 dark:border-emerald-500 shadow-sm'
+                  : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200 hover:bg-paper-200/70 dark:hover:bg-stone-850/50 border-transparent'
               }`}
             >
-              <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-emerald-400' : 'text-stone-400'}`} />
+              <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-emerald-700 dark:text-emerald-400' : 'text-stone-500 dark:text-stone-400'}`} />
               <span>{tab.label}</span>
               {tab.count && (
                 <span className={`text-[10px] px-1.5 py-0.2 rounded-md ${
-                  isActive ? 'bg-emerald-950 text-emerald-300 border border-emerald-800' : 'bg-stone-800 text-stone-400'
+                  isActive ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800' : 'bg-paper-200/80 dark:bg-stone-800 text-stone-700 dark:text-stone-400'
                 }`}>
                   {tab.count}
                 </span>
@@ -412,35 +637,51 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
       {/* TAB 1: OVERVIEW & CITATIONS */}
       {activeTab === 'overview' && (
         <div className="space-y-6">
-          <div className="bg-stone-850/80 border border-stone-800 rounded-2xl p-6 shadow-md">
-            <h2 className="text-base font-bold text-stone-100 flex items-center gap-2 mb-3">
-              <FileText className="w-4 h-4 text-emerald-400" />
+          <WeatherForecastWidget
+            project={project}
+            forecast={weatherForecast}
+            onForecastChange={setWeatherForecast}
+            onApplyLocationToProject={handleApplyWeatherLocation}
+          />
+
+          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-6 shadow-sm dark:shadow-md">
+            <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2 mb-3">
+              <FileText className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
               Executive AI Project Blueprint
             </h2>
-            <div className="text-stone-300 text-xs sm:text-sm leading-relaxed whitespace-pre-line">
+            <div className="text-stone-700 dark:text-stone-300 text-xs sm:text-sm leading-relaxed whitespace-pre-line">
               {project.summary}
             </div>
           </div>
 
+          <BudgetBreakdownChart
+            materials={project.materials}
+            theme={theme}
+            compact
+            onAddMaterial={() => setShowAddMaterialModal(true)}
+            onViewAllMaterials={() => setActiveTab('tables')}
+          />
+
           {project.ideas && project.ideas.length > 0 && (
             <div>
               <div className="flex items-center justify-between mb-3">
-                <h2 className="text-base font-bold text-stone-100 flex items-center gap-2">
-                  <Tag className="w-4 h-4 text-teal-400" />
+                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                  <Tag className="w-4 h-4 text-teal-700 dark:text-teal-400" />
                   Visual References & Technical Concepts
                 </h2>
-                <span className="text-xs text-stone-400">{project.ideas.length} curated design references</span>
+                <span className="text-xs text-stone-600 dark:text-stone-400">{project.ideas.length} curated design references</span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {project.ideas.map((idea) => (
                   <div
                     key={idea.id}
-                    className="group bg-stone-850 border border-stone-800 rounded-2xl overflow-hidden shadow-lg hover:border-emerald-500/40 transition-all"
+                    className="group bg-paper-50 dark:bg-stone-850 border border-paper-300 dark:border-stone-800 rounded-2xl overflow-hidden shadow-sm dark:shadow-lg hover:border-emerald-500/60 dark:hover:border-emerald-500/40 transition-all"
                   >
-                    <div className="relative h-48 overflow-hidden bg-stone-900">
+                    <div className="relative h-48 overflow-hidden bg-paper-200 dark:bg-stone-900">
                       <img
                         src={idea.imageUrl}
                         alt={idea.title}
+                        referrerPolicy="no-referrer"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                         loading="lazy"
                       />
@@ -457,10 +698,10 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                       </div>
                     </div>
                     <div className="p-4 space-y-1.5">
-                      <h3 className="font-bold text-stone-200 text-xs sm:text-sm group-hover:text-emerald-300 transition-colors">
+                      <h3 className="font-bold text-stone-900 dark:text-stone-200 text-xs sm:text-sm group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors">
                         {idea.title}
                       </h3>
-                      <p className="text-xs text-stone-400 leading-relaxed">
+                      <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
                         {idea.description}
                       </p>
                     </div>
@@ -471,17 +712,17 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           )}
 
           {/* Real Citations */}
-          <div className="bg-stone-850/80 border border-stone-800 rounded-2xl p-6 shadow-md">
+          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-6 shadow-sm dark:shadow-md">
             <div className="flex items-center justify-between mb-3">
-              <h2 className="text-base font-bold text-stone-100 flex items-center gap-2">
-                <ExternalLink className="w-4 h-4 text-sky-400" />
+              <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                <ExternalLink className="w-4 h-4 text-sky-700 dark:text-sky-400" />
                 Research Citations & Verified Sources
               </h2>
-              <span className="text-xs text-stone-400 font-mono">
+              <span className="text-xs text-stone-600 dark:text-stone-400 font-mono">
                 {project.citations.length} Verified Sources
               </span>
             </div>
-            <p className="text-xs text-stone-400 mb-4">
+            <p className="text-xs text-stone-600 dark:text-stone-400 mb-4">
               The agent grounded its structural recommendations, safety clearances, and seasonal windows using the following authoritative sources:
             </p>
 
@@ -492,25 +733,25 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                   href={citation.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="p-3.5 rounded-xl bg-stone-800/80 hover:bg-stone-750 border border-stone-700/80 hover:border-sky-500/50 transition-all flex items-start justify-between gap-3 group"
+                  className="p-3.5 rounded-xl bg-white hover:bg-paper-100 dark:bg-stone-800/80 dark:hover:bg-stone-750 border border-paper-300 dark:border-stone-700/80 hover:border-sky-400 dark:hover:border-sky-500/50 transition-all flex items-start justify-between gap-3 group"
                 >
                   <div className="space-y-1 overflow-hidden">
-                    <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-sky-950 text-sky-400 border border-sky-800 inline-block">
+                    <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950 text-sky-800 dark:text-sky-400 border border-sky-200 dark:border-sky-800 inline-block">
                       {citation.sourceEngine || 'Technical Source'}
                     </span>
-                    <h3 className="text-xs font-semibold text-stone-200 group-hover:text-sky-300 transition-colors truncate">
+                    <h3 className="text-xs font-semibold text-stone-900 dark:text-stone-200 group-hover:text-sky-700 dark:group-hover:text-sky-300 transition-colors truncate">
                       {citation.title}
                     </h3>
                     {citation.snippet && (
-                      <p className="text-[11px] text-stone-400 line-clamp-2">
+                      <p className="text-[11px] text-stone-600 dark:text-stone-400 line-clamp-2">
                         {citation.snippet}
                       </p>
                     )}
-                    <span className="text-[10px] text-sky-400/80 font-mono truncate block">
+                    <span className="text-[10px] text-sky-700 dark:text-sky-400/80 font-mono truncate block">
                       {citation.url}
                     </span>
                   </div>
-                  <ExternalLink className="w-4 h-4 text-stone-400 group-hover:text-sky-400 shrink-0 mt-1 transition-colors" />
+                  <ExternalLink className="w-4 h-4 text-stone-500 dark:text-stone-400 group-hover:text-sky-700 dark:group-hover:text-sky-400 shrink-0 mt-1 transition-colors" />
                 </a>
               ))}
             </div>
@@ -522,13 +763,13 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
       {activeTab === 'tables' && (
         <div className="space-y-8">
           {/* Components / Flora Table */}
-          <div className="bg-stone-850/80 border border-stone-800 rounded-2xl p-5 shadow-md">
+          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-5 shadow-sm dark:shadow-md">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
               <div>
-                <h2 className="text-base font-bold text-stone-100 flex items-center gap-2">
+                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
                   <span>Components & Technical Inventory ({componentsList.length})</span>
                 </h2>
-                <p className="text-xs text-stone-400">
+                <p className="text-xs text-stone-600 dark:text-stone-400">
                   Manage structural units, biological species, electrical modules, and hardware components.
                 </p>
               </div>
@@ -537,7 +778,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                 <select
                   value={componentFilter}
                   onChange={(e) => setComponentFilter(e.target.value)}
-                  className="px-2.5 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-200 focus:outline-none"
+                  className="px-2.5 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-200 focus:outline-none focus:border-emerald-500"
                 >
                   <option value="all">All Types</option>
                   <option value="structural">Structural</option>
@@ -558,8 +799,8 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs divide-y divide-stone-800">
-                <thead className="bg-stone-900/60 text-stone-400 font-semibold uppercase text-[10px] tracking-wider">
+              <table className="w-full text-left text-xs divide-y divide-paper-200 dark:divide-stone-800">
+                <thead className="bg-paper-200/60 dark:bg-stone-900/60 text-stone-600 dark:text-stone-400 font-semibold uppercase text-[10px] tracking-wider">
                   <tr>
                     <th className="py-2.5 px-3">Ready</th>
                     <th className="py-2.5 px-3">Item Name</th>
@@ -571,41 +812,41 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                     <th className="py-2.5 px-3 text-right">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-stone-800 text-stone-300">
+                <tbody className="divide-y divide-paper-200 dark:divide-stone-800 text-stone-700 dark:text-stone-300">
                   {componentsList
                     .filter(c => componentFilter === 'all' || c.type === componentFilter)
                     .map((comp) => (
-                      <tr key={comp.id} className="hover:bg-stone-800/40 transition-colors">
+                      <tr key={comp.id} className="hover:bg-paper-100/90 dark:hover:bg-stone-800/40 transition-colors">
                         <td className="py-3 px-3">
                           <button
                             onClick={() => handleToggleComponent(comp.id)}
                             className={`p-1 rounded-md transition-colors ${
-                              comp.isReadyOrInstalled ? 'text-emerald-400 bg-emerald-950/60' : 'text-stone-500 hover:text-stone-300'
+                              comp.isReadyOrInstalled ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60' : 'text-stone-500 hover:text-stone-800 dark:hover:text-stone-300'
                             }`}
                           >
                             <CheckCircle2 className="w-4 h-4" />
                           </button>
                         </td>
-                        <td className="py-3 px-3 font-semibold text-stone-100">{comp.name}</td>
+                        <td className="py-3 px-3 font-semibold text-stone-900 dark:text-stone-100">{comp.name}</td>
                         <td className="py-3 px-3 capitalize">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] bg-stone-800 text-stone-300 border border-stone-700">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] bg-paper-200/80 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border border-paper-300 dark:border-stone-700">
                             {comp.type}
                           </span>
                         </td>
-                        <td className="py-3 px-3 font-mono text-[11px] text-sky-400">
+                        <td className="py-3 px-3 font-mono text-[11px] text-sky-700 dark:text-sky-400">
                           {comp.primaryWindowOrPhase || (comp as any).indoorSowWindow || 'Active'}
                         </td>
-                        <td className="py-3 px-3 text-stone-300">
+                        <td className="py-3 px-3 text-stone-700 dark:text-stone-300">
                           {comp.specifications || (comp as any).sunlight || 'Standard'}
                         </td>
                         <td className="py-3 px-3 font-mono text-[11px]">
                           {comp.spacingOrQuantity || (comp as any).spacing}
                         </td>
-                        <td className="py-3 px-3 text-stone-400 max-w-xs truncate">{comp.notes}</td>
+                        <td className="py-3 px-3 text-stone-600 dark:text-stone-400 max-w-xs truncate">{comp.notes}</td>
                         <td className="py-3 px-3 text-right">
                           <button
                             onClick={() => handleDeleteComponent(comp.id)}
-                            className="text-stone-500 hover:text-rose-400 p-1"
+                            className="text-stone-500 hover:text-rose-700 dark:hover:text-rose-400 p-1"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -617,30 +858,54 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             </div>
           </div>
 
+          {/* Visual Budget Breakdown Chart */}
+          <BudgetBreakdownChart
+            materials={project.materials}
+            theme={theme}
+            selectedCategory={materialCategoryFilter}
+            onSelectCategory={setMaterialCategoryFilter}
+            onAddMaterial={() => setShowAddMaterialModal(true)}
+          />
+
           {/* Materials & Budget Table */}
-          <div className="bg-stone-850/80 border border-stone-800 rounded-2xl p-5 shadow-md">
+          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-5 shadow-sm dark:shadow-md">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
               <div>
-                <h2 className="text-base font-bold text-stone-100 flex items-center gap-2">
-                  <span>Bill of Materials & Hardware ({project.materials.length})</span>
+                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                  <span>Bill of Materials & Hardware ({filteredMaterials.length}{materialCategoryFilter !== 'all' ? ` of ${project.materials.length}` : ''})</span>
                 </h2>
-                <p className="text-xs text-stone-400">
-                  Total Budget: ${totalCost} • Acquired: ${purchasedCost}
+                <p className="text-xs text-stone-600 dark:text-stone-400 tabular-nums">
+                  Total Budget: ${totalCost.toLocaleString()} • Acquired: ${purchasedCost.toLocaleString()}
                 </p>
               </div>
 
-              <button
-                onClick={() => setShowAddMaterialModal(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-medium transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add Material
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                {materialCategories.length > 0 && (
+                  <select
+                    aria-label="Filter materials by category"
+                    value={materialCategoryFilter}
+                    onChange={(e) => setMaterialCategoryFilter(e.target.value)}
+                    className="px-2.5 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-200 focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="all">All Categories</option>
+                    {materialCategories.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  onClick={() => setShowAddMaterialModal(true)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-medium transition-colors whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Material
+                </button>
+              </div>
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs divide-y divide-stone-800">
-                <thead className="bg-stone-900/60 text-stone-400 font-semibold uppercase text-[10px] tracking-wider">
+              <table className="w-full text-left text-xs divide-y divide-paper-200 dark:divide-stone-800">
+                <thead className="bg-paper-200/60 dark:bg-stone-900/60 text-stone-600 dark:text-stone-400 font-semibold uppercase text-[10px] tracking-wider">
                   <tr>
                     <th className="py-2.5 px-3">Acquired</th>
                     <th className="py-2.5 px-3">Item Description</th>
@@ -651,38 +916,47 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                     <th className="py-2.5 px-3 text-right">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-stone-800 text-stone-300">
-                  {project.materials.map((mat) => (
-                    <tr key={mat.id} className="hover:bg-stone-800/40 transition-colors">
+                <tbody className="divide-y divide-paper-200 dark:divide-stone-800 text-stone-700 dark:text-stone-300">
+                  {filteredMaterials.map((mat) => (
+                    <tr key={mat.id} className="hover:bg-paper-100/90 dark:hover:bg-stone-800/40 transition-colors">
                       <td className="py-3 px-3">
                         <button
                           onClick={() => handleToggleMaterial(mat.id)}
                           className={`p-1 rounded-md transition-colors ${
-                            mat.purchased ? 'text-emerald-400 bg-emerald-950/60' : 'text-stone-500 hover:text-stone-300'
+                            mat.purchased ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60' : 'text-stone-500 hover:text-stone-800 dark:hover:text-stone-300'
                           }`}
                         >
                           <CheckCircle2 className="w-4 h-4" />
                         </button>
                       </td>
-                      <td className="py-3 px-3 font-semibold text-stone-100">{mat.item}</td>
+                      <td className="py-3 px-3 font-semibold text-stone-900 dark:text-stone-100">{mat.item}</td>
                       <td className="py-3 px-3">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] bg-stone-800 text-stone-300 border border-stone-700">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] bg-paper-200/80 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border border-paper-300 dark:border-stone-700">
                           {mat.category}
                         </span>
                       </td>
                       <td className="py-3 px-3 font-mono">{mat.quantity}</td>
-                      <td className="py-3 px-3 font-bold text-amber-400">${mat.estimatedCost}</td>
-                      <td className="py-3 px-3 text-stone-400">{mat.supplierOrSource || 'Local Supply'}</td>
+                      <td className="py-3 px-3 font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400">${mat.estimatedCost.toLocaleString()}</td>
+                      <td className="py-3 px-3 text-stone-600 dark:text-stone-400">{mat.supplierOrSource || 'Local Supply'}</td>
                       <td className="py-3 px-3 text-right">
                         <button
                           onClick={() => handleDeleteMaterial(mat.id)}
-                          className="text-stone-500 hover:text-rose-400 p-1"
+                          className="text-stone-500 hover:text-rose-700 dark:hover:text-rose-400 p-1"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </td>
                     </tr>
                   ))}
+                  {filteredMaterials.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="py-6 text-center text-xs text-stone-600 dark:text-stone-400">
+                        {project.materials.length === 0
+                          ? 'No materials added yet.'
+                          : `No materials in "${materialCategoryFilter}".`}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -690,57 +964,79 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
         </div>
       )}
 
+      {/* TAB: VISUAL PROJECT LAYOUT PLANNER */}
+      {activeTab === 'layout' && (
+        <ProjectLayoutPlanner
+          key={project.id}
+          project={project}
+          theme={theme}
+          onChangeLayout={handleUpdateLayout}
+          onAddComponentClick={() => setShowAddComponentModal(true)}
+        />
+      )}
+
+      {/* TAB: INTERACTIVE GANTT CHART */}
+      {activeTab === 'gantt' && (
+        <ProjectGanttChart
+          key={project.id}
+          project={project}
+          theme={theme}
+          weatherForecast={weatherForecast}
+          onChangeTimeline={handleUpdateTimeline}
+        />
+      )}
+
       {/* TAB 3: SEASONAL SCHEDULE & WEATHER CHECKPOINTS */}
       {activeTab === 'schedule' && (
         <div className="space-y-6">
-          <div className="bg-stone-850/80 border border-stone-800 rounded-2xl p-6 shadow-md">
+          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-6 shadow-sm dark:shadow-md">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
               <div>
-                <h2 className="text-base font-bold text-stone-100 flex items-center gap-2">
-                  <Calendar className="w-4 h-4 text-emerald-400" />
+                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
                   Seasonal Schedule & Weather-Dependent Windows ({project.hemisphere} Hemisphere)
                 </h2>
-                <p className="text-xs text-stone-400">
+                <p className="text-xs text-stone-600 dark:text-stone-400">
                   Calibrated for {project.location || 'your region'} ({project.timezone}). Incorporates frost dates, thermal curing limits, and solar angle variance.
                 </p>
               </div>
 
-              <div className="flex items-center gap-3 text-[11px] bg-stone-900/80 px-3 py-1.5 rounded-lg border border-stone-800">
-                <span className="flex items-center gap-1 text-sky-400">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-sky-500"></span> Primary Phase / Sowing
+              <div className="flex items-center gap-3 flex-wrap text-[11px] bg-paper-100 dark:bg-stone-900/80 px-3 py-1.5 rounded-lg border border-paper-300 dark:border-stone-800">
+                <span className="flex items-center gap-1 text-sky-700 dark:text-sky-400">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-sky-600 dark:bg-sky-500"></span> Primary Phase / Sowing
                 </span>
-                <span className="flex items-center gap-1 text-emerald-400">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500"></span> Core Build / Direct
+                <span className="flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 dark:bg-emerald-500"></span> Core Build / Direct
                 </span>
-                <span className="flex items-center gap-1 text-amber-400">
+                <span className="flex items-center gap-1 text-amber-700 dark:text-amber-400">
                   <span className="w-2.5 h-2.5 rounded-sm bg-amber-500"></span> Peak Operations / Harvest
                 </span>
               </div>
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-xs border border-stone-800 rounded-xl overflow-hidden">
-                <thead className="bg-stone-900 text-stone-300 font-semibold text-center">
+              <table className="w-full text-xs border border-paper-300 dark:border-stone-800 rounded-xl overflow-hidden">
+                <thead className="bg-paper-200/70 dark:bg-stone-900 text-stone-700 dark:text-stone-300 font-semibold text-center">
                   <tr>
-                    <th className="text-left py-3 px-4 min-w-[180px] bg-stone-850">Component / Element</th>
+                    <th className="text-left py-3 px-4 min-w-[180px] bg-paper-100 dark:bg-stone-850">Component / Element</th>
                     {months.map((m, mIdx) => (
-                      <th key={mIdx} className="py-3 px-2 border-l border-stone-800 min-w-[50px]">
+                      <th key={mIdx} className="py-3 px-2 border-l border-paper-300 dark:border-stone-800 min-w-[50px]">
                         {m}
                       </th>
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-stone-800">
+                <tbody className="divide-y divide-paper-200 dark:divide-stone-800">
                   {componentsList.map((comp) => {
                     const primaryStr = (comp.primaryWindowOrPhase || (comp as any).indoorSowWindow || '').toLowerCase();
                     const secStr = (comp.secondaryWindowOrPhase || (comp as any).directSowWindow || '').toLowerCase();
                     const maintStr = (comp.maintenanceWindow || (comp as any).harvestOrBloomWindow || '').toLowerCase();
 
                     return (
-                      <tr key={comp.id} className="hover:bg-stone-800/40">
-                        <td className="py-3 px-4 font-semibold text-stone-200 bg-stone-850/60">
+                      <tr key={comp.id} className="hover:bg-paper-100/80 dark:hover:bg-stone-800/40">
+                        <td className="py-3 px-4 font-semibold text-stone-900 dark:text-stone-200 bg-paper-100/70 dark:bg-stone-850/60">
                           <div>{comp.name}</div>
-                          <div className="text-[10px] text-stone-400 font-normal">
+                          <div className="text-[10px] text-stone-600 dark:text-stone-400 font-normal">
                             {comp.primaryWindowOrPhase || 'Phase 1'}
                           </div>
                         </td>
@@ -751,19 +1047,19 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                           const isMaint = maintStr.includes(mLower);
 
                           return (
-                            <td key={mIdx} className="py-2 px-1 text-center border-l border-stone-800/80">
+                            <td key={mIdx} className="py-2 px-1 text-center border-l border-paper-200 dark:border-stone-800/80">
                               {isPrimary && (
-                                <div className="h-5 rounded bg-sky-500/80 text-white font-mono text-[9px] flex items-center justify-center mb-0.5">
+                                <div className="h-5 rounded bg-sky-600/90 dark:bg-sky-500/80 text-white font-mono text-[9px] flex items-center justify-center mb-0.5">
                                   ●
                                 </div>
                               )}
                               {isSec && (
-                                <div className="h-5 rounded bg-emerald-500/80 text-white font-mono text-[9px] flex items-center justify-center mb-0.5">
+                                <div className="h-5 rounded bg-emerald-600/90 dark:bg-emerald-500/80 text-white font-mono text-[9px] flex items-center justify-center mb-0.5">
                                   ▲
                                 </div>
                               )}
                               {isMaint && (
-                                <div className="h-5 rounded bg-amber-500/80 text-stone-900 font-bold text-[9px] flex items-center justify-center">
+                                <div className="h-5 rounded bg-amber-400 dark:bg-amber-500/80 text-stone-950 dark:text-stone-900 font-bold text-[9px] flex items-center justify-center">
                                   ★
                                 </div>
                               )}
@@ -782,139 +1078,204 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
 
       {/* TAB 4: OPERATIONAL & MAINTENANCE REMINDERS */}
       {activeTab === 'maintenance' && (
-        <div className="space-y-6">
+        <div className="space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-stone-100 flex items-center gap-2">
-                <CheckSquare className="w-4 h-4 text-emerald-400" />
-                Seasonal Maintenance & Operational Reminders
+              <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                <CheckSquare className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                Maintenance Tasks &amp; Operational Reminders
               </h2>
-              <p className="text-xs text-stone-400">
-                Weather-aware inspection protocols spanning all 4 seasons for {project.location || 'your site'}.
+              <p className="text-xs text-stone-600 dark:text-stone-400">
+                Drag tasks across status columns or review seasonal inspection protocols for {project.location || 'your site'}.
               </p>
             </div>
 
-            <button
-              onClick={() => setShowAddTaskModal(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-medium transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add Task
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <div
+                className="inline-flex items-center p-0.5 rounded-lg bg-paper-200/80 dark:bg-stone-950/80 border border-paper-300 dark:border-stone-800"
+                role="tablist"
+                aria-label="Maintenance task layout"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={maintenanceView === 'kanban'}
+                  onClick={() => setMaintenanceView('kanban')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                    maintenanceView === 'kanban'
+                      ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-sm'
+                      : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                  }`}
+                >
+                  <Columns3 className="w-3.5 h-3.5" />
+                  Kanban Board
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={maintenanceView === 'seasonal'}
+                  onClick={() => setMaintenanceView('seasonal')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                    maintenanceView === 'seasonal'
+                      ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-sm'
+                      : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  Seasonal Grid
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleOpenAddTask('todo')}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-medium transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Task
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {['Spring', 'Summer', 'Autumn', 'Winter'].map((season) => {
-              const seasonTasks = project.maintenanceTasks.filter(t => t.season === season || t.season === 'Year-round');
-              const seasonDone = seasonTasks.filter(t => t.completed).length;
-              const seasonPct = seasonTasks.length > 0 ? Math.round((seasonDone / seasonTasks.length) * 100) : 0;
+          {maintenanceView === 'kanban' ? (
+            <MaintenanceKanbanBoard
+              tasks={project.maintenanceTasks}
+              onMoveTask={handleMoveTask}
+              onToggleTask={handleToggleTask}
+              onDeleteTask={handleDeleteTask}
+              onAddTaskInStatus={handleOpenAddTask}
+            />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {['Spring', 'Summer', 'Autumn', 'Winter'].map((season) => {
+                const seasonTasks = project.maintenanceTasks.filter(t => t.season === season || t.season === 'Year-round');
+                const seasonDone = seasonTasks.filter(t => getTaskStatus(t) === 'completed').length;
+                const seasonPct = seasonTasks.length > 0 ? Math.round((seasonDone / seasonTasks.length) * 100) : 0;
 
-              return (
-                <div key={season} className="bg-stone-850/80 border border-stone-800 rounded-2xl p-5 shadow-md flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <h3 className="font-bold text-stone-100 text-sm flex items-center gap-2">
-                        <span className={`w-2.5 h-2.5 rounded-full ${
-                          season === 'Spring' ? 'bg-emerald-400' :
-                          season === 'Summer' ? 'bg-amber-400' :
-                          season === 'Autumn' ? 'bg-orange-400' : 'bg-cyan-400'
-                        }`} />
-                        {season} Protocol
-                      </h3>
-                      <span className="text-[11px] text-stone-400 font-mono">
-                        {seasonDone}/{seasonTasks.length} Done ({seasonPct}%)
-                      </span>
-                    </div>
+                return (
+                  <div key={season} className="bg-paper-200/55 dark:bg-stone-950/60 border border-paper-300 dark:border-stone-800 rounded-2xl p-5 shadow-sm dark:shadow-md flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <h3 className="font-bold text-stone-900 dark:text-stone-100 text-sm flex items-center gap-2">
+                          <span className={`w-2.5 h-2.5 rounded-full ${
+                            season === 'Spring' ? 'bg-emerald-500 dark:bg-emerald-400' :
+                            season === 'Summer' ? 'bg-amber-500 dark:bg-amber-400' :
+                            season === 'Autumn' ? 'bg-orange-500 dark:bg-orange-400' : 'bg-cyan-600 dark:bg-cyan-400'
+                          }`} />
+                          {season} Protocol
+                        </h3>
+                        <span className="text-[11px] text-stone-600 dark:text-stone-400 font-mono tabular-nums">
+                          {seasonDone}/{seasonTasks.length} Done ({seasonPct}%)
+                        </span>
+                      </div>
 
-                    <div className="w-full bg-stone-800 h-1.5 rounded-full overflow-hidden mb-4">
-                      <div
-                        className="bg-emerald-500 h-full transition-all duration-300"
-                        style={{ width: `${seasonPct}%` }}
-                      />
-                    </div>
-
-                    <div className="space-y-2.5">
-                      {seasonTasks.map((task) => (
+                      <div className="w-full bg-paper-300/80 dark:bg-stone-800 h-1.5 rounded-full overflow-hidden mb-4">
                         <div
-                          key={task.id}
-                          className={`p-3 rounded-xl border transition-all ${
-                            task.completed
-                              ? 'bg-stone-900/40 border-stone-800/60 opacity-60'
-                              : 'bg-stone-800/80 border-stone-750 hover:border-emerald-500/40'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-start gap-2.5">
-                              <button
-                                onClick={() => handleToggleTask(task.id)}
-                                className={`mt-0.5 p-0.5 rounded transition-colors ${
-                                  task.completed ? 'text-emerald-400' : 'text-stone-500 hover:text-stone-300'
-                                }`}
-                              >
-                                <CheckCircle2 className="w-4 h-4" />
-                              </button>
-                              <div>
-                                <span className={`text-xs font-semibold block ${task.completed ? 'line-through text-stone-400' : 'text-stone-200'}`}>
-                                  {task.title}
+                          className="bg-emerald-600 dark:bg-emerald-500 h-full transition-all duration-300"
+                          style={{ width: `${seasonPct}%` }}
+                        />
+                      </div>
+
+                      <div className="space-y-2.5">
+                        {seasonTasks.map((task) => {
+                          const taskStatus = getTaskStatus(task);
+                          const isCompleted = taskStatus === 'completed';
+                          const isInProgress = taskStatus === 'in_progress';
+
+                          return (
+                            <div
+                              key={task.id}
+                              className={`p-3 rounded-xl border transition-all ${
+                                isCompleted
+                                  ? 'bg-paper-50/70 dark:bg-stone-900/40 border-paper-300/70 dark:border-stone-800/60 opacity-70 dark:opacity-60'
+                                  : isInProgress
+                                    ? 'bg-white dark:bg-stone-900 border-amber-400 dark:border-amber-500/40 hover:border-amber-500 dark:hover:border-amber-400/60'
+                                    : 'bg-white dark:bg-stone-900 border-paper-300 dark:border-stone-700/70 hover:border-emerald-500/60 dark:hover:border-emerald-500/40'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-start gap-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleTask(task.id)}
+                                    className={`mt-0.5 p-0.5 rounded transition-colors ${
+                                      isCompleted ? 'text-emerald-700 dark:text-emerald-400' : 'text-stone-500 hover:text-stone-800 dark:hover:text-stone-300'
+                                    }`}
+                                  >
+                                    <CheckCircle2 className="w-4 h-4" />
+                                  </button>
+                                  <div>
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className={`text-xs font-semibold ${isCompleted ? 'line-through text-stone-500 dark:text-stone-400' : 'text-stone-900 dark:text-stone-200'}`}>
+                                        {task.title}
+                                      </span>
+                                      {isInProgress && (
+                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800/70">
+                                          In Progress
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[11px] text-stone-600 dark:text-stone-400 mt-0.5 leading-relaxed">
+                                      {task.instructions}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTask(task.id)}
+                                  className="text-stone-500 hover:text-rose-700 dark:hover:text-rose-400 p-1"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+
+                              <div className="mt-2 flex items-center gap-2 text-[10px]">
+                                <span className="text-stone-600 dark:text-stone-400 font-mono">{task.frequency}</span>
+                                {task.targetMonth && (
+                                  <span className="text-sky-700 dark:text-sky-400 font-medium">• {task.targetMonth}</span>
+                                )}
+                                <span className={`ml-auto font-medium ${
+                                  task.priority === 'High' ? 'text-rose-700 dark:text-rose-400' :
+                                  task.priority === 'Medium' ? 'text-amber-700 dark:text-amber-400' : 'text-stone-600 dark:text-stone-400'
+                                }`}>
+                                  {task.priority} Priority
                                 </span>
-                                <p className="text-[11px] text-stone-400 mt-0.5 leading-relaxed">
-                                  {task.instructions}
-                                </p>
                               </div>
                             </div>
+                          );
+                        })}
 
-                            <button
-                              onClick={() => handleDeleteTask(task.id)}
-                              className="text-stone-500 hover:text-rose-400 p-1"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
+                        {seasonTasks.length === 0 && (
+                          <div className="text-center py-6 text-stone-600 dark:text-stone-500 text-xs italic">
+                            No tasks scheduled for {season}.
                           </div>
-
-                          <div className="mt-2 flex items-center gap-2 text-[10px]">
-                            <span className="text-stone-400 font-mono">{task.frequency}</span>
-                            {task.targetMonth && (
-                              <span className="text-sky-400 font-medium">• {task.targetMonth}</span>
-                            )}
-                            <span className={`ml-auto font-medium ${
-                              task.priority === 'High' ? 'text-rose-400' :
-                              task.priority === 'Medium' ? 'text-amber-400' : 'text-stone-400'
-                            }`}>
-                              {task.priority} Priority
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-
-                      {seasonTasks.length === 0 && (
-                        <div className="text-center py-6 text-stone-500 text-xs italic">
-                          No tasks scheduled for {season}.
-                        </div>
-                      )}
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
       {/* TAB 5: STEP-BY-STEP IMPLEMENTATION GUIDE */}
       {activeTab === 'guide' && (
         <div className="space-y-6">
-          <div className="bg-stone-850/80 border border-stone-800 rounded-2xl p-6 shadow-md">
-            <h2 className="text-base font-bold text-stone-100 flex items-center gap-2 mb-4">
-              <Wrench className="w-4 h-4 text-emerald-400" />
+          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-6 shadow-sm dark:shadow-md">
+            <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2 mb-4">
+              <Wrench className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
               Phased Execution & Assembly Guide
             </h2>
             <div className="space-y-3">
               {project.constructionGuide.map((step, idx) => (
-                <div key={idx} className="flex items-start gap-3 p-3.5 bg-stone-800/70 border border-stone-750 rounded-xl">
-                  <div className="w-6 h-6 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5">
+                <div key={idx} className="flex items-start gap-3 p-3.5 bg-white dark:bg-stone-800/70 border border-paper-300 dark:border-stone-750 rounded-xl">
+                  <div className="w-6 h-6 rounded-full bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5">
                     {idx + 1}
                   </div>
-                  <div className="text-xs sm:text-sm text-stone-200 leading-relaxed">
+                  <div className="text-xs sm:text-sm text-stone-800 dark:text-stone-200 leading-relaxed">
                     {step}
                   </div>
                 </div>
@@ -922,15 +1283,15 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             </div>
           </div>
 
-          <div className="bg-amber-950/20 border border-amber-800/50 rounded-2xl p-6 shadow-md">
-            <h2 className="text-base font-bold text-amber-200 flex items-center gap-2 mb-3">
-              <AlertTriangle className="w-4 h-4 text-amber-400" />
+          <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-300 dark:border-amber-800/50 rounded-2xl p-6 shadow-sm dark:shadow-md">
+            <h2 className="text-base font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2 mb-3">
+              <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400" />
               Technical Warnings & Pitfalls to Avoid
             </h2>
             <div className="space-y-2.5">
               {project.tipsAndPitfalls.map((tip, idx) => (
-                <div key={idx} className="flex items-start gap-2.5 text-xs text-amber-100/90 leading-relaxed">
-                  <span className="text-amber-400 font-bold">•</span>
+                <div key={idx} className="flex items-start gap-2.5 text-xs text-amber-950/90 dark:text-amber-100/90 leading-relaxed">
+                  <span className="text-amber-700 dark:text-amber-400 font-bold">•</span>
                   <span>{tip}</span>
                 </div>
               ))}
@@ -942,14 +1303,14 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
       {/* TAB 6: SQLITE CONSOLE */}
       {activeTab === 'sqlite' && (
         <div className="space-y-6">
-          <div className="bg-stone-850/80 border border-stone-800 rounded-2xl p-6 shadow-md">
+          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-6 shadow-sm dark:shadow-md">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
               <div>
-                <h2 className="text-base font-bold text-stone-100 flex items-center gap-2">
-                  <Database className="w-4 h-4 text-amber-400" />
+                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                  <Database className="w-4 h-4 text-amber-700 dark:text-amber-400" />
                   Live SQLite Database Engine (WASM + Rusqlite)
                 </h2>
-                <p className="text-xs text-stone-400">
+                <p className="text-xs text-stone-600 dark:text-stone-400">
                   Full relational SQLite storage running in-memory and synced to local binary file & Google Drive.
                 </p>
               </div>
@@ -957,13 +1318,13 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   onClick={handleExportSQLiteFile}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-stone-800 hover:bg-stone-700 text-stone-200 border border-stone-700 rounded-lg text-xs font-medium transition-colors"
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 border border-paper-300 dark:border-stone-700 rounded-lg text-xs font-medium transition-colors"
                 >
-                  <Download className="w-3.5 h-3.5 text-amber-400" />
+                  <Download className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
                   Export .sqlite
                 </button>
-                <label className="flex items-center gap-1.5 px-3 py-1.5 bg-stone-800 hover:bg-stone-700 text-stone-200 border border-stone-700 rounded-lg text-xs font-medium cursor-pointer transition-colors">
-                  <Upload className="w-3.5 h-3.5 text-sky-400" />
+                <label className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 border border-paper-300 dark:border-stone-700 rounded-lg text-xs font-medium cursor-pointer transition-colors">
+                  <Upload className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" />
                   <span>Import .sqlite</span>
                   <input type="file" accept=".sqlite,.db" onChange={handleImportSQLiteFile} className="hidden" />
                 </label>
@@ -971,7 +1332,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             </div>
 
             <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs text-stone-400">
+              <div className="flex items-center justify-between text-xs text-stone-600 dark:text-stone-400 flex-wrap gap-1">
                 <span>SQL Query Editor</span>
                 <span className="font-mono text-[11px]">Tables: projects, components, materials, maintenance_tasks, citations</span>
               </div>
@@ -979,25 +1340,25 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                 rows={3}
                 value={sqlQuery}
                 onChange={(e) => setSqlQuery(e.target.value)}
-                className="w-full font-mono text-xs p-3 bg-stone-900 border border-stone-750 rounded-xl text-amber-300 focus:outline-none focus:border-amber-500 shadow-inner"
+                className="w-full font-mono text-xs p-3 bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-750 rounded-xl text-amber-900 dark:text-amber-300 focus:outline-none focus:border-amber-500 shadow-inner"
               />
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <button
                     onClick={() => setSqlQuery(`SELECT * FROM projects WHERE id = '${project.id}';`)}
-                    className="text-[11px] text-stone-400 hover:text-stone-200 bg-stone-800 px-2 py-1 rounded"
+                    className="text-[11px] text-stone-700 dark:text-stone-400 hover:text-stone-950 dark:hover:text-stone-200 bg-paper-200/80 hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-750 border border-paper-300 dark:border-transparent px-2 py-1 rounded transition-colors"
                   >
                     Select Project
                   </button>
                   <button
                     onClick={() => setSqlQuery(`SELECT name, type, specifications FROM components WHERE project_id = '${project.id}';`)}
-                    className="text-[11px] text-stone-400 hover:text-stone-200 bg-stone-800 px-2 py-1 rounded"
+                    className="text-[11px] text-stone-700 dark:text-stone-400 hover:text-stone-950 dark:hover:text-stone-200 bg-paper-200/80 hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-750 border border-paper-300 dark:border-transparent px-2 py-1 rounded transition-colors"
                   >
                     Select Components
                   </button>
                   <button
                     onClick={() => setSqlQuery(`SELECT item, category, estimated_cost, purchased FROM materials WHERE project_id = '${project.id}';`)}
-                    className="text-[11px] text-stone-400 hover:text-stone-200 bg-stone-800 px-2 py-1 rounded"
+                    className="text-[11px] text-stone-700 dark:text-stone-400 hover:text-stone-950 dark:hover:text-stone-200 bg-paper-200/80 hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-750 border border-paper-300 dark:border-transparent px-2 py-1 rounded transition-colors"
                   >
                     Select Materials
                   </button>
@@ -1005,7 +1366,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
 
                 <button
                   onClick={handleRunSQL}
-                  className="flex items-center gap-1.5 px-4 py-1.5 bg-amber-600 hover:bg-amber-500 text-stone-900 font-bold rounded-lg text-xs transition-colors"
+                  className="flex items-center gap-1.5 px-4 py-1.5 bg-amber-500 hover:bg-amber-400 dark:bg-amber-600 dark:hover:bg-amber-500 text-stone-950 font-bold rounded-lg text-xs transition-colors"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
                   Execute Query
@@ -1014,31 +1375,31 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             </div>
 
             {sqlError && (
-              <div className="mt-4 p-3 bg-rose-950/80 border border-rose-800 text-rose-300 text-xs rounded-xl">
+              <div className="mt-4 p-3 bg-rose-50 dark:bg-rose-950/80 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-xs rounded-xl">
                 {sqlError}
               </div>
             )}
 
             {sqlResults && sqlResults.length > 0 && (
               <div className="mt-5 space-y-3">
-                <div className="text-xs font-semibold text-stone-300">
+                <div className="text-xs font-semibold text-stone-700 dark:text-stone-300">
                   Query Results ({sqlResults[0].values.length} rows):
                 </div>
-                <div className="overflow-x-auto border border-stone-800 rounded-xl bg-stone-900">
-                  <table className="w-full text-left text-xs divide-y divide-stone-800 font-mono">
-                    <thead className="bg-stone-950 text-stone-400 text-[11px]">
+                <div className="overflow-x-auto border border-paper-300 dark:border-stone-800 rounded-xl bg-white dark:bg-stone-900">
+                  <table className="w-full text-left text-xs divide-y divide-paper-200 dark:divide-stone-800 font-mono">
+                    <thead className="bg-paper-200/70 dark:bg-stone-950 text-stone-600 dark:text-stone-400 text-[11px]">
                       <tr>
                         {sqlResults[0].columns.map((col, idx) => (
                           <th key={idx} className="py-2 px-3">{col}</th>
                         ))}
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-stone-800 text-stone-300">
+                    <tbody className="divide-y divide-paper-200 dark:divide-stone-800 text-stone-800 dark:text-stone-300">
                       {sqlResults[0].values.map((row, rIdx) => (
-                        <tr key={rIdx} className="hover:bg-stone-800/40">
+                        <tr key={rIdx} className="hover:bg-paper-100/80 dark:hover:bg-stone-800/40">
                           {row.map((val, cIdx) => (
                             <td key={cIdx} className="py-2 px-3 truncate max-w-xs">
-                              {val !== null ? String(val) : <span className="text-stone-600">NULL</span>}
+                              {val !== null ? String(val) : <span className="text-stone-500 dark:text-stone-600">NULL</span>}
                             </td>
                           ))}
                         </tr>
@@ -1055,42 +1416,43 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
       {/* TAB 7: MCP SERVER INSPECTOR */}
       {activeTab === 'mcp' && (
         <div className="space-y-6">
-          <div className="bg-stone-850/80 border border-stone-800 rounded-2xl p-6 shadow-md space-y-5">
+          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-6 shadow-sm dark:shadow-md space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-stone-100 flex items-center gap-2">
-                  <Terminal className="w-4 h-4 text-emerald-400" />
+                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                  <Terminal className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
                   Model Context Protocol (MCP) Server
                 </h2>
-                <p className="text-xs text-stone-400">
-                  Standard JSON-RPC 2.0 & SSE transport endpoint running at <code className="text-emerald-400 font-mono">/api/mcp</code>
+                <p className="text-xs text-stone-600 dark:text-stone-400">
+                  Standard JSON-RPC 2.0 & SSE transport endpoint running at <code className="text-emerald-700 dark:text-emerald-400 font-mono">/api/mcp</code>
                 </p>
               </div>
 
               <button
                 onClick={handleCopyConfig}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-stone-800 hover:bg-stone-700 text-stone-200 border border-stone-700 rounded-lg text-xs font-medium transition-colors"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 border border-paper-300 dark:border-stone-700 rounded-lg text-xs font-medium transition-colors"
               >
-                {copiedConfig ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedConfig ? <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copiedConfig ? 'Copied' : 'Copy Claude Desktop Config'}</span>
               </button>
             </div>
 
-            <div className="bg-stone-900 border border-stone-800 rounded-xl p-4 space-y-3">
-              <div className="text-xs font-semibold text-stone-200 flex items-center gap-2">
-                <Play className="w-3.5 h-3.5 text-emerald-400" />
+            <div className="bg-paper-100/80 dark:bg-stone-900 border border-paper-300 dark:border-stone-800 rounded-xl p-4 space-y-3">
+              <div className="text-xs font-semibold text-stone-900 dark:text-stone-200 flex items-center gap-2">
+                <Play className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
                 Interactive MCP Tool Execution Playground
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1">Tool Method</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Tool Method</label>
                   <select
                     value={mcpSelectedTool}
                     onChange={(e) => setMcpSelectedTool(e.target.value)}
-                    className="w-full px-3 py-2 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-200 focus:outline-none"
+                    className="w-full px-3 py-2 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-200 focus:outline-none focus:border-emerald-500"
                   >
                     <option value="search_multi_engine">search_multi_engine</option>
+                    <option value="search_weather_forecast">search_weather_forecast</option>
                     <option value="rig_provider_agent">rig_provider_agent</option>
                     <option value="generate_seasonal_schedule">generate_seasonal_schedule</option>
                     <option value="sync_sqlite_db">sync_sqlite_db</option>
@@ -1098,14 +1460,14 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="block text-[11px] text-stone-400 mb-1">Query Argument</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Query Argument</label>
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={mcpQueryInput}
                       onChange={(e) => setMcpQueryInput(e.target.value)}
                       placeholder="Enter query argument..."
-                      className="flex-1 px-3 py-2 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-200 focus:outline-none"
+                      className="flex-1 px-3 py-2 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-200 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-500"
                     />
                     <button
                       onClick={handleRunMcpTool}
@@ -1121,8 +1483,8 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
 
               {mcpToolResult && (
                 <div className="mt-3">
-                  <div className="text-[11px] text-stone-400 mb-1 font-mono">JSON-RPC 2.0 Response Result:</div>
-                  <pre className="p-3 bg-black/60 rounded-lg font-mono text-[11px] text-emerald-400 overflow-x-auto max-h-48 border border-stone-800">
+                  <div className="text-[11px] text-stone-600 dark:text-stone-400 mb-1 font-mono">JSON-RPC 2.0 Response Result:</div>
+                  <pre className="p-3 bg-paper-200/80 dark:bg-black/60 rounded-lg font-mono text-[11px] text-emerald-900 dark:text-emerald-400 overflow-x-auto max-h-48 border border-paper-300 dark:border-stone-800">
                     {JSON.stringify(mcpToolResult, null, 2)}
                   </pre>
                 </div>
@@ -1135,33 +1497,33 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
       {/* TAB 8: RIG.RS ARCHITECTURE */}
       {activeTab === 'rig' && (
         <div className="space-y-6">
-          <div className="bg-stone-850/80 border border-stone-800 rounded-2xl p-6 shadow-md space-y-4">
-            <div className="flex items-center justify-between">
+          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-6 shadow-sm dark:shadow-md space-y-4">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
               <div>
-                <h2 className="text-base font-bold text-stone-100 flex items-center gap-2">
-                  <Cpu className="w-4 h-4 text-amber-400" />
+                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                  <Cpu className="w-4 h-4 text-amber-700 dark:text-amber-400" />
                   Rig.rs AI Provider Framework Integration
                 </h2>
-                <p className="text-xs text-stone-400">
-                  Built with <a href="https://rig.rs/" target="_blank" rel="noopener noreferrer" className="text-amber-400 underline">rig.rs</a> (crate: <code className="text-amber-300">rig-core = "0.47"</code>) for unified LLM provider switching in Rust.
+                <p className="text-xs text-stone-600 dark:text-stone-400">
+                  Built with <a href="https://rig.rs/" target="_blank" rel="noopener noreferrer" className="text-amber-700 dark:text-amber-400 underline">rig.rs</a> (crate: <code className="text-amber-800 dark:text-amber-300">rig-core = "0.47"</code>) for unified LLM provider switching in Rust.
                 </p>
               </div>
 
               <button
                 onClick={onOpenRigModal}
-                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold rounded-lg text-xs transition-colors"
+                className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 dark:bg-amber-600 dark:hover:bg-amber-500 text-stone-950 font-bold rounded-lg text-xs transition-colors"
               >
                 Open Rig Hub
               </button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              <div className="p-4 bg-stone-900 border border-stone-750 rounded-xl space-y-2">
-                <span className="font-bold text-amber-300 block">Rig Provider Client in Rust</span>
-                <p className="text-stone-400 text-[11px]">
-                  Reads <code className="text-stone-300">GEMINI_API_KEY</code> from the environment and instantiates completion models with type-safe tool execution.
+              <div className="p-4 bg-paper-100/80 dark:bg-stone-900 border border-paper-300 dark:border-stone-750 rounded-xl space-y-2">
+                <span className="font-bold text-amber-800 dark:text-amber-300 block">Rig Provider Client in Rust</span>
+                <p className="text-stone-600 dark:text-stone-400 text-[11px]">
+                  Reads <code className="text-stone-800 dark:text-stone-300 font-mono">GEMINI_API_KEY</code> from the environment and instantiates completion models with type-safe tool execution.
                 </p>
-                <pre className="p-2.5 bg-black/60 rounded-lg font-mono text-[11px] text-amber-300 border border-stone-800">
+                <pre className="p-2.5 bg-paper-200/80 dark:bg-black/60 rounded-lg font-mono text-[11px] text-stone-800 dark:text-amber-300 border border-paper-300 dark:border-stone-800 overflow-x-auto">
 {`let client = Gemini::from_env()?;
 let model = client.completion("gemini-2.5-flash");
 let agent = AgentBuilder::new(model)
@@ -1170,16 +1532,16 @@ let agent = AgentBuilder::new(model)
                 </pre>
               </div>
 
-              <div className="p-4 bg-stone-900 border border-stone-750 rounded-xl space-y-2">
-                <span className="font-bold text-emerald-300 block">Multi-Provider Switching</span>
-                <p className="text-stone-400 text-[11px]">
+              <div className="p-4 bg-paper-100/80 dark:bg-stone-900 border border-paper-300 dark:border-stone-750 rounded-xl space-y-2">
+                <span className="font-bold text-emerald-800 dark:text-emerald-300 block">Multi-Provider Switching</span>
+                <p className="text-stone-600 dark:text-stone-400 text-[11px]">
                   Easily swap between Gemini, OpenAI, Anthropic, or local offline Ollama models without modifying prompt templates.
                 </p>
                 <div className="flex flex-wrap gap-1.5 pt-2">
-                  <span className="px-2 py-1 rounded bg-stone-800 text-stone-300 text-[10px] font-mono border border-stone-700">rig::providers::gemini</span>
-                  <span className="px-2 py-1 rounded bg-stone-800 text-stone-300 text-[10px] font-mono border border-stone-700">rig::providers::anthropic</span>
-                  <span className="px-2 py-1 rounded bg-stone-800 text-stone-300 text-[10px] font-mono border border-stone-700">rig::providers::openai</span>
-                  <span className="px-2 py-1 rounded bg-stone-800 text-stone-300 text-[10px] font-mono border border-stone-700">rig::providers::ollama</span>
+                  <span className="px-2 py-1 rounded bg-white dark:bg-stone-800 text-stone-800 dark:text-stone-300 text-[10px] font-mono border border-paper-300 dark:border-stone-700">rig::providers::gemini</span>
+                  <span className="px-2 py-1 rounded bg-white dark:bg-stone-800 text-stone-800 dark:text-stone-300 text-[10px] font-mono border border-paper-300 dark:border-stone-700">rig::providers::anthropic</span>
+                  <span className="px-2 py-1 rounded bg-white dark:bg-stone-800 text-stone-800 dark:text-stone-300 text-[10px] font-mono border border-paper-300 dark:border-stone-700">rig::providers::openai</span>
+                  <span className="px-2 py-1 rounded bg-white dark:bg-stone-800 text-stone-800 dark:text-stone-300 text-[10px] font-mono border border-paper-300 dark:border-stone-700">rig::providers::ollama</span>
                 </div>
               </div>
             </div>
@@ -1190,29 +1552,29 @@ let agent = AgentBuilder::new(model)
       {/* TAB 9: TAURI & RUST HUB */}
       {activeTab === 'tauri' && (
         <div className="space-y-6">
-          <div className="bg-stone-850/80 border border-stone-800 rounded-2xl p-6 shadow-md space-y-5">
+          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-6 shadow-sm dark:shadow-md space-y-5">
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-stone-100 flex items-center gap-2">
-                  <Monitor className="w-4 h-4 text-cyan-400" />
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                  <Monitor className="w-4 h-4 text-cyan-700 dark:text-cyan-400" />
                   Cross-Platform Tauri & Rust Native Backend
                 </h2>
-                <span className="px-2 py-0.5 rounded text-[10px] bg-cyan-950 text-cyan-400 border border-cyan-800 font-mono">
+                <span className="px-2 py-0.5 rounded text-[10px] bg-cyan-50 dark:bg-cyan-950 text-cyan-800 dark:text-cyan-400 border border-cyan-200 dark:border-cyan-800 font-mono">
                   Windows • macOS • Linux
                 </span>
               </div>
-              <p className="text-xs text-stone-400 mt-1">
-                PlanTerra includes a complete, high-performance Rust backend in <code className="text-cyan-300 font-mono">src-tauri/</code> with native rusqlite persistence and native MCP server capabilities.
+              <p className="text-xs text-stone-600 dark:text-stone-400 mt-1">
+                PlanTerra includes a complete, high-performance Rust backend in <code className="text-cyan-800 dark:text-cyan-300 font-mono">src-tauri/</code> with native rusqlite persistence and native MCP server capabilities.
               </p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="p-4 bg-stone-900 border border-stone-750 rounded-xl space-y-2">
-                <h3 className="font-bold text-xs text-cyan-300">Run Desktop App with Tauri</h3>
-                <p className="text-[11px] text-stone-400">
-                  Prerequisites: Rust toolchain (<code className="text-stone-200">curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh</code>)
+              <div className="p-4 bg-paper-100/80 dark:bg-stone-900 border border-paper-300 dark:border-stone-750 rounded-xl space-y-2">
+                <h3 className="font-bold text-xs text-cyan-800 dark:text-cyan-300">Run Desktop App with Tauri</h3>
+                <p className="text-[11px] text-stone-600 dark:text-stone-400">
+                  Prerequisites: Rust toolchain (<code className="text-stone-900 dark:text-stone-200 font-mono">curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh</code>)
                 </p>
-                <pre className="p-3 bg-black/60 rounded-lg text-xs font-mono text-cyan-400 border border-stone-800">
+                <pre className="p-3 bg-paper-200/80 dark:bg-black/60 rounded-lg text-xs font-mono text-stone-800 dark:text-cyan-400 border border-paper-300 dark:border-stone-800 overflow-x-auto">
                   # Run in desktop dev mode{"\n"}
                   cargo tauri dev{"\n\n"}
                   # Build native installer (.msi, .dmg, .AppImage){"\n"}
@@ -1220,14 +1582,14 @@ let agent = AgentBuilder::new(model)
                 </pre>
               </div>
 
-              <div className="p-4 bg-stone-900 border border-stone-750 rounded-xl space-y-2">
-                <h3 className="font-bold text-xs text-amber-300">Native Rust Backend Architecture</h3>
-                <ul className="text-[11px] text-stone-400 space-y-1.5 list-disc list-inside">
-                  <li><code className="text-stone-200">src-tauri/Cargo.toml</code>: Tauri 2.0, Rig-core 0.47, Rusqlite 0.31</li>
-                  <li><code className="text-stone-200">src-tauri/src/rig_agent.rs</code>: Rig.rs Gemini & multi-provider agent</li>
-                  <li><code className="text-stone-200">src-tauri/src/main.rs</code>: Native command handlers & state</li>
-                  <li><code className="text-stone-200">src-tauri/src/mcp_server.rs</code>: Native Rust MCP JSON-RPC 2.0</li>
-                  <li><code className="text-stone-200">src-tauri/src/db.rs</code>: Rusqlite tables & relational queries</li>
+              <div className="p-4 bg-paper-100/80 dark:bg-stone-900 border border-paper-300 dark:border-stone-750 rounded-xl space-y-2">
+                <h3 className="font-bold text-xs text-amber-800 dark:text-amber-300">Native Rust Backend Architecture</h3>
+                <ul className="text-[11px] text-stone-700 dark:text-stone-400 space-y-1.5 list-disc list-inside">
+                  <li><code className="text-stone-900 dark:text-stone-200">src-tauri/Cargo.toml</code>: Tauri 2.0, Rig-core 0.47, Rusqlite 0.31</li>
+                  <li><code className="text-stone-900 dark:text-stone-200">src-tauri/src/rig_agent.rs</code>: Rig.rs Gemini & multi-provider agent</li>
+                  <li><code className="text-stone-900 dark:text-stone-200">src-tauri/src/main.rs</code>: Native command handlers & state</li>
+                  <li><code className="text-stone-900 dark:text-stone-200">src-tauri/src/mcp_server.rs</code>: Native Rust MCP JSON-RPC 2.0</li>
+                  <li><code className="text-stone-900 dark:text-stone-200">src-tauri/src/db.rs</code>: Rusqlite tables & relational queries</li>
                 </ul>
               </div>
             </div>
@@ -1237,29 +1599,29 @@ let agent = AgentBuilder::new(model)
 
       {/* MODAL: ADD COMPONENT */}
       {showAddComponentModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-stone-900 border border-stone-700 rounded-2xl p-5 shadow-2xl space-y-4">
-            <h3 className="font-bold text-stone-100 text-sm">Add Custom Component / Element</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/45 dark:bg-black/75 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-paper-50 dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-2xl p-5 shadow-2xl space-y-4">
+            <h3 className="font-bold text-stone-900 dark:text-stone-100 text-sm">Add Custom Component / Element</h3>
             <form onSubmit={handleAddComponent} className="space-y-3">
               <div>
-                <label className="block text-[11px] text-stone-400 mb-1">Component Name *</label>
+                <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Component Name *</label>
                 <input
                   type="text"
                   required
                   placeholder="e.g. 400W Monocrystalline PV Panel or 2x8 Timber"
                   value={newComponent.name}
                   onChange={(e) => setNewComponent({ ...newComponent, name: e.target.value })}
-                  className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1">Classification Type</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Classification Type</label>
                   <select
                     value={newComponent.type}
                     onChange={(e) => setNewComponent({ ...newComponent, type: e.target.value })}
-                    className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
                   >
                     <option value="structural">Structural</option>
                     <option value="hardware">Hardware</option>
@@ -1272,49 +1634,49 @@ let agent = AgentBuilder::new(model)
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1">Specifications</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Specifications</label>
                   <input
                     type="text"
                     placeholder="e.g. 48V, Kiln-dried, Full Sun"
                     value={newComponent.specifications}
                     onChange={(e) => setNewComponent({ ...newComponent, specifications: e.target.value })}
-                    className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1">Phase / Timing Window</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Phase / Timing Window</label>
                   <input
                     type="text"
                     placeholder="e.g. Phase 1 - Framing or Apr - May"
                     value={newComponent.primaryWindowOrPhase}
                     onChange={(e) => setNewComponent({ ...newComponent, primaryWindowOrPhase: e.target.value })}
-                    className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1">Spacing / Quantity</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Spacing / Quantity</label>
                   <input
                     type="text"
                     placeholder="e.g. 16 in O.C. or 4 units"
                     value={newComponent.spacingOrQuantity}
                     onChange={(e) => setNewComponent({ ...newComponent, spacingOrQuantity: e.target.value })}
-                    className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-[11px] text-stone-400 mb-1">Technical Notes</label>
+                <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Technical Notes</label>
                 <textarea
                   rows={2}
                   placeholder="Tolerances, electrical circuit notes, companion species..."
                   value={newComponent.notes}
                   onChange={(e) => setNewComponent({ ...newComponent, notes: e.target.value })}
-                  className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                  className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -1322,7 +1684,7 @@ let agent = AgentBuilder::new(model)
                 <button
                   type="button"
                   onClick={() => setShowAddComponentModal(false)}
-                  className="px-3 py-1.5 text-xs text-stone-400 hover:text-stone-200"
+                  className="px-3 py-1.5 text-xs text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200"
                 >
                   Cancel
                 </button>
@@ -1340,29 +1702,29 @@ let agent = AgentBuilder::new(model)
 
       {/* MODAL: ADD MATERIAL */}
       {showAddMaterialModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-stone-900 border border-stone-700 rounded-2xl p-5 shadow-2xl space-y-4">
-            <h3 className="font-bold text-stone-100 text-sm">Add Material / Supply</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/45 dark:bg-black/75 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-paper-50 dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-2xl p-5 shadow-2xl space-y-4">
+            <h3 className="font-bold text-stone-900 dark:text-stone-100 text-sm">Add Material / Supply</h3>
             <form onSubmit={handleAddMaterial} className="space-y-3">
               <div>
-                <label className="block text-[11px] text-stone-400 mb-1">Item Description *</label>
+                <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Item Description *</label>
                 <input
                   type="text"
                   required
                   placeholder="e.g. 50A Circuit Breaker or 3-inch Deck Screws"
                   value={newMaterial.item}
                   onChange={(e) => setNewMaterial({ ...newMaterial, item: e.target.value })}
-                  className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                  className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1">Category</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Category</label>
                   <select
                     value={newMaterial.category}
                     onChange={(e) => setNewMaterial({ ...newMaterial, category: e.target.value })}
-                    className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
                   >
                     <option value="Lumber & Timber">Lumber & Timber</option>
                     <option value="Hardware & Fasteners">Hardware & Fasteners</option>
@@ -1377,36 +1739,36 @@ let agent = AgentBuilder::new(model)
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1">Quantity</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Quantity</label>
                   <input
                     type="text"
                     placeholder="e.g. 2 boxes or 100 ft"
                     value={newMaterial.quantity}
                     onChange={(e) => setNewMaterial({ ...newMaterial, quantity: e.target.value })}
-                    className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1">Estimated Cost ($)</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Estimated Cost ($)</label>
                   <input
                     type="number"
                     value={newMaterial.estimatedCost}
                     onChange={(e) => setNewMaterial({ ...newMaterial, estimatedCost: Number(e.target.value) })}
-                    className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1">Supplier / Store</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Supplier / Store</label>
                   <input
                     type="text"
                     placeholder="e.g. Electrical Wholesaler"
                     value={newMaterial.supplierOrSource}
                     onChange={(e) => setNewMaterial({ ...newMaterial, supplierOrSource: e.target.value })}
-                    className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
               </div>
@@ -1415,7 +1777,7 @@ let agent = AgentBuilder::new(model)
                 <button
                   type="button"
                   onClick={() => setShowAddMaterialModal(false)}
-                  className="px-3 py-1.5 text-xs text-stone-400 hover:text-stone-200"
+                  className="px-3 py-1.5 text-xs text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200"
                 >
                   Cancel
                 </button>
@@ -1433,29 +1795,29 @@ let agent = AgentBuilder::new(model)
 
       {/* MODAL: ADD TASK */}
       {showAddTaskModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-stone-900 border border-stone-700 rounded-2xl p-5 shadow-2xl space-y-4">
-            <h3 className="font-bold text-stone-100 text-sm">Add Operational / Maintenance Task</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/45 dark:bg-black/75 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-paper-50 dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-2xl p-5 shadow-2xl space-y-4">
+            <h3 className="font-bold text-stone-900 dark:text-stone-100 text-sm">Add Operational / Maintenance Task</h3>
             <form onSubmit={handleAddTask} className="space-y-3">
               <div>
-                <label className="block text-[11px] text-stone-400 mb-1">Task Title *</label>
+                <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Task Title *</label>
                 <input
                   type="text"
                   required
                   placeholder="e.g. Check solar array battery electrolyte / clean panels"
                   value={newTask.title}
                   onChange={(e) => setNewTask({ ...newTask, title: e.target.value })}
-                  className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                  className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1">Season</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Season</label>
                   <select
                     value={newTask.season}
                     onChange={(e) => setNewTask({ ...newTask, season: e.target.value as any })}
-                    className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
                   >
                     <option value="Spring">Spring</option>
                     <option value="Summer">Summer</option>
@@ -1466,11 +1828,11 @@ let agent = AgentBuilder::new(model)
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1">Frequency</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Frequency</label>
                   <select
                     value={newTask.frequency}
                     onChange={(e) => setNewTask({ ...newTask, frequency: e.target.value })}
-                    className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
                   >
                     <option value="Weekly">Weekly</option>
                     <option value="Monthly">Monthly</option>
@@ -1482,11 +1844,11 @@ let agent = AgentBuilder::new(model)
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-stone-400 mb-1">Priority</label>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Priority</label>
                   <select
                     value={newTask.priority}
                     onChange={(e) => setNewTask({ ...newTask, priority: e.target.value as any })}
-                    className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
                   >
                     <option value="High">High</option>
                     <option value="Medium">Medium</option>
@@ -1495,14 +1857,40 @@ let agent = AgentBuilder::new(model)
                 </div>
               </div>
 
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Status</label>
+                  <select
+                    value={newTask.status || 'todo'}
+                    onChange={(e) => setNewTask({ ...newTask, status: e.target.value as TaskStatus })}
+                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="todo">To Do</option>
+                    <option value="in_progress">In Progress</option>
+                    <option value="completed">Completed</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Target Month</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. April"
+                    value={newTask.targetMonth || ''}
+                    onChange={(e) => setNewTask({ ...newTask, targetMonth: e.target.value })}
+                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
               <div>
-                <label className="block text-[11px] text-stone-400 mb-1">Instructions / Specific Steps</label>
+                <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Instructions / Specific Steps</label>
                 <textarea
                   rows={2}
                   placeholder="Clear dust, verify terminal torque values, test ground fault circuit..."
                   value={newTask.instructions}
                   onChange={(e) => setNewTask({ ...newTask, instructions: e.target.value })}
-                  className="w-full px-3 py-1.5 bg-stone-800 border border-stone-700 rounded-lg text-xs text-stone-100 focus:outline-none"
+                  className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -1510,7 +1898,7 @@ let agent = AgentBuilder::new(model)
                 <button
                   type="button"
                   onClick={() => setShowAddTaskModal(false)}
-                  className="px-3 py-1.5 text-xs text-stone-400 hover:text-stone-200"
+                  className="px-3 py-1.5 text-xs text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200"
                 >
                   Cancel
                 </button>

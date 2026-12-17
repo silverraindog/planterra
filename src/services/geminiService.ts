@@ -1,4 +1,4 @@
-import { Project, MCPToolDef, MCPLog, RigProviderStatus } from '../types/project';
+import { Project, MCPToolDef, MCPLog, RigProviderStatus, WeatherForecast } from '../types/project';
 
 export interface GenerateProjectParams {
   name: string;
@@ -47,11 +47,36 @@ export async function callMCPMethod(method: string, params: unknown = {}): Promi
     }),
   });
 
-  const data = await res.json();
-  if (data.error) {
+  const data = await res.json().catch(() => null);
+  if (data?.error) {
     throw new Error(data.error.message || 'MCP JSON-RPC Error');
   }
+  if (!res.ok || !data) {
+    throw new Error(`MCP server responded with ${res.status}`);
+  }
   return data.result;
+}
+
+export interface FetchWeatherParams {
+  latitude?: number;
+  longitude?: number;
+  location?: string;
+  timezone?: string;
+  projectName?: string;
+  projectCategory?: string;
+  includeAdvisory?: boolean;
+  forceRefresh?: boolean;
+}
+
+export async function fetchWeatherForecastViaMCP(params: FetchWeatherParams): Promise<WeatherForecast> {
+  const result = await callMCPMethod('tools/call', {
+    name: 'search_weather_forecast',
+    arguments: params,
+  });
+  if (!result || !result.forecast) {
+    throw new Error('Weather forecast response was incomplete.');
+  }
+  return result.forecast as WeatherForecast;
 }
 
 export async function fetchMCPLogs(): Promise<MCPLog[]> {

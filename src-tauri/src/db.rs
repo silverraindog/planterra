@@ -38,6 +38,8 @@ impl Database {
                 hardiness_zone TEXT,
                 dimensions TEXT,
                 summary TEXT,
+                layout_json TEXT,
+                timeline_json TEXT,
                 created_at TEXT NOT NULL
             );
 
@@ -76,6 +78,7 @@ impl Database {
                 frequency TEXT,
                 instructions TEXT,
                 completed INTEGER DEFAULT 0,
+                status TEXT DEFAULT 'todo',
                 priority TEXT,
                 target_month TEXT,
                 FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -92,6 +95,24 @@ impl Database {
             );
             "#,
         )?;
+
+        // Backfill status column if opening an older database file
+        if conn
+            .execute(
+                "ALTER TABLE maintenance_tasks ADD COLUMN status TEXT DEFAULT 'todo'",
+                [],
+            )
+            .is_ok()
+        {
+            let _ = conn.execute(
+                "UPDATE maintenance_tasks SET status = CASE WHEN completed = 1 THEN 'completed' ELSE 'todo' END",
+                [],
+            );
+        }
+
+        // Backfill layout_json and timeline_json columns if opening an older database file
+        let _ = conn.execute("ALTER TABLE projects ADD COLUMN layout_json TEXT", []);
+        let _ = conn.execute("ALTER TABLE projects ADD COLUMN timeline_json TEXT", []);
 
         Ok(Database { db_path: path })
     }
