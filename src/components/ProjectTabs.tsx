@@ -153,10 +153,16 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
 
   // Materials filter & add state
   const [materialCategoryFilter, setMaterialCategoryFilter] = useState<string>('all');
+  const [materialStatusFilter, setMaterialStatusFilter] = useState<'all' | 'purchased' | 'unpurchased'>('all');
+  const [materialSupplierFilter, setMaterialSupplierFilter] = useState<string>('all');
+  const [materialSearchQuery, setMaterialSearchQuery] = useState<string>('');
   const [showAddMaterialModal, setShowAddMaterialModal] = useState(false);
 
   useEffect(() => {
     setMaterialCategoryFilter('all');
+    setMaterialStatusFilter('all');
+    setMaterialSupplierFilter('all');
+    setMaterialSearchQuery('');
     setWeatherForecast(null);
   }, [project.id]);
   const [newMaterial, setNewMaterial] = useState<Partial<MaterialItem>>({
@@ -622,22 +628,47 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
 
   const totalCost = project.materials.reduce((sum, m) => sum + (m.estimatedCost || 0), 0);
   const purchasedCost = project.materials.filter(m => m.purchased).reduce((sum, m) => sum + (m.estimatedCost || 0), 0);
+  const totalMaterialCount = project.materials.length;
+  const purchasedMaterialCount = project.materials.filter((m) => m.purchased).length;
+  const percentPurchasedCount = totalMaterialCount > 0 ? Math.round((purchasedMaterialCount / totalMaterialCount) * 100) : 0;
+  const percentPurchasedCost = totalCost > 0 ? Math.round((purchasedCost / totalCost) * 100) : 0;
+
   const materialCategories = useMemo(
     () => Array.from(new Set(project.materials.map((m) => (m.category || 'Other').trim() || 'Other'))).sort(),
     [project.materials]
   );
+  const materialSuppliers = useMemo(
+    () => Array.from(new Set(project.materials.map((m) => (m.supplierOrSource || 'Unspecified').trim()).filter(Boolean))).sort(),
+    [project.materials]
+  );
+
   useEffect(() => {
     if (materialCategoryFilter !== 'all' && !materialCategories.includes(materialCategoryFilter)) {
       setMaterialCategoryFilter('all');
     }
-  }, [materialCategories, materialCategoryFilter]);
-  const filteredMaterials = useMemo(
-    () =>
-      materialCategoryFilter === 'all'
-        ? project.materials
-        : project.materials.filter((m) => ((m.category || 'Other').trim() || 'Other') === materialCategoryFilter),
-    [materialCategoryFilter, project.materials]
-  );
+    if (materialSupplierFilter !== 'all' && !materialSuppliers.includes(materialSupplierFilter)) {
+      setMaterialSupplierFilter('all');
+    }
+  }, [materialCategories, materialSuppliers, materialCategoryFilter, materialSupplierFilter]);
+
+  const filteredMaterials = useMemo(() => {
+    const q = materialSearchQuery.trim().toLowerCase();
+    return project.materials.filter((m) => {
+      if (materialCategoryFilter !== 'all' && ((m.category || 'Other').trim() || 'Other') !== materialCategoryFilter) {
+        return false;
+      }
+      if (materialStatusFilter === 'purchased' && !m.purchased) return false;
+      if (materialStatusFilter === 'unpurchased' && m.purchased) return false;
+      if (materialSupplierFilter !== 'all' && (m.supplierOrSource || 'Unspecified').trim() !== materialSupplierFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${m.item} ${m.category} ${m.supplierOrSource || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [project.materials, materialCategoryFilter, materialStatusFilter, materialSupplierFilter, materialSearchQuery]);
   const completedTasks = project.maintenanceTasks.filter(t => getTaskStatus(t) === 'completed').length;
   const totalTasks = project.maintenanceTasks.length;
   const tasksPercent = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
@@ -1179,39 +1210,104 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           />
 
           {/* Materials & Budget Table */}
-          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-5 shadow-sm dark:shadow-md">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-5 sm:p-6 shadow-sm dark:shadow-md space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
-                  <span>Bill of Materials & Hardware ({filteredMaterials.length}{materialCategoryFilter !== 'all' ? ` of ${project.materials.length}` : ''})</span>
+                  <span>Bill of Materials & Hardware ({filteredMaterials.length}{filteredMaterials.length !== project.materials.length ? ` of ${project.materials.length}` : ''})</span>
                 </h2>
-                <p className="text-xs text-stone-600 dark:text-stone-400 tabular-nums">
+                <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5 tabular-nums">
                   Total Budget: {formatMoney(totalCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })} • Acquired: {formatMoney(purchasedCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })}
                 </p>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
-                {materialCategories.length > 0 && (
-                  <select
-                    aria-label="Filter materials by category"
-                    value={materialCategoryFilter}
-                    onChange={(e) => setMaterialCategoryFilter(e.target.value)}
-                    className="px-2.5 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-200 focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value="all">All Categories</option>
-                    {materialCategories.map((cat) => (
-                      <option key={cat} value={cat}>{cat}</option>
-                    ))}
-                  </select>
-                )}
                 <button
                   onClick={() => setShowAddMaterialModal(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-medium transition-colors whitespace-nowrap"
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shadow-xs"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Add Material
+                  <span>Add Material</span>
                 </button>
               </div>
+            </div>
+
+            {/* Summary Progress Bar & Quick Stats */}
+            <div className="p-4 rounded-xl bg-paper-100/80 dark:bg-stone-900/70 border border-paper-300 dark:border-stone-800 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                  <span>Acquisition Progress</span>
+                  <span className="font-normal text-stone-600 dark:text-stone-400 font-mono">
+                    ({purchasedMaterialCount} of {totalMaterialCount} items acquired)
+                  </span>
+                </span>
+                <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                  {percentPurchasedCount}% items · {percentPurchasedCost}% cost
+                </span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-paper-200 dark:bg-stone-800 overflow-hidden">
+                <div
+                  className="h-full bg-emerald-600 dark:bg-emerald-500 transition-all duration-500 rounded-full"
+                  style={{ width: `${percentPurchasedCount}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-stone-600 dark:text-stone-400 tabular-nums pt-0.5">
+                <span>Pending spend: {formatMoney((totalCost - purchasedCost) * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })}</span>
+                <span>Total estimate: {formatMoney(totalCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })}</span>
+              </div>
+            </div>
+
+            {/* Filtering & Search Toolbar */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
+              {/* Search input */}
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-stone-400" />
+                <input
+                  type="text"
+                  placeholder="Search materials…"
+                  value={materialSearchQuery}
+                  onChange={(e) => setMaterialSearchQuery(e.target.value)}
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 text-xs text-stone-900 dark:text-stone-100 placeholder-stone-400 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              {/* Status Filter */}
+              <select
+                aria-label="Filter by purchase status"
+                value={materialStatusFilter}
+                onChange={(e) => setMaterialStatusFilter(e.target.value as any)}
+                className="px-3 py-1.5 bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-200 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="all">All Statuses ({totalMaterialCount})</option>
+                <option value="purchased">Acquired / Purchased ({purchasedMaterialCount})</option>
+                <option value="unpurchased">Pending / Unpurchased ({totalMaterialCount - purchasedMaterialCount})</option>
+              </select>
+
+              {/* Supplier Filter */}
+              <select
+                aria-label="Filter by supplier"
+                value={materialSupplierFilter}
+                onChange={(e) => setMaterialSupplierFilter(e.target.value)}
+                className="px-3 py-1.5 bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-200 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="all">All Suppliers / Stores</option>
+                {materialSuppliers.map((sup) => (
+                  <option key={sup} value={sup}>{sup}</option>
+                ))}
+              </select>
+
+              {/* Category Filter */}
+              <select
+                aria-label="Filter by category"
+                value={materialCategoryFilter}
+                onChange={(e) => setMaterialCategoryFilter(e.target.value)}
+                className="px-3 py-1.5 bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-200 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="all">All Categories</option>
+                {materialCategories.map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
             </div>
 
             <div className="overflow-x-auto">
