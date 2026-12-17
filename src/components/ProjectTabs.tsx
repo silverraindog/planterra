@@ -27,7 +27,8 @@ import {
   Check,
   Search,
   Cpu,
-  Layers
+  Layers,
+  FileDown
 } from 'lucide-react';
 import { executeRawQuery, exportDatabaseBinary, importDatabaseBinary } from '../services/sqliteService';
 import { callMCPMethod } from '../services/geminiService';
@@ -38,6 +39,7 @@ interface ProjectTabsProps {
   onDeleteProject: (id: string) => void;
   onOpenDriveModal: () => void;
   onOpenRigModal?: () => void;
+  onOpenExportModal?: () => void;
 }
 
 export const ProjectTabs: React.FC<ProjectTabsProps> = ({
@@ -46,6 +48,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   onDeleteProject,
   onOpenDriveModal,
   onOpenRigModal,
+  onOpenExportModal,
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'tables' | 'schedule' | 'maintenance' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
 
@@ -301,7 +304,15 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+            <button
+              onClick={onOpenExportModal}
+              className="flex items-center gap-1.5 px-3 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-950/40 transition-all hover:scale-[1.02] active:scale-[0.98]"
+              title="Export Report to Markdown or PDF"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>Export Report</span>
+            </button>
             <button
               onClick={onOpenDriveModal}
               className="flex items-center gap-1.5 px-3 py-2 bg-stone-800 hover:bg-stone-750 text-sky-400 border border-stone-700 rounded-xl text-xs font-medium transition-colors"

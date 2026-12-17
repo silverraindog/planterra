@@ -7,6 +7,7 @@ import { GoogleDriveModal } from './components/GoogleDriveModal';
 import { MCPModal } from './components/MCPModal';
 import { TauriModal } from './components/TauriModal';
 import { RigModal } from './components/RigModal';
+import { ExportReportModal } from './components/ExportReportModal';
 import {
   initSQLite,
   getAllProjectsFromSQLite,
@@ -30,6 +31,7 @@ export default function App() {
   const [isMCPModalOpen, setIsMCPModalOpen] = useState(false);
   const [isTauriModalOpen, setIsTauriModalOpen] = useState(false);
   const [isRigModalOpen, setIsRigModalOpen] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
 
   // AI Generation state
   const [isGenerating, setIsGenerating] = useState(false);
@@ -211,6 +213,7 @@ export default function App() {
             onDeleteProject={handleDeleteProject}
             onOpenDriveModal={() => setIsDriveModalOpen(true)}
             onOpenRigModal={() => setIsRigModalOpen(true)}
+            onOpenExportModal={() => setIsExportModalOpen(true)}
           />
         ) : (
           <div className="max-w-xl mx-auto my-20 p-8 text-center bg-stone-850/80 rounded-2xl border border-stone-800 space-y-4">
@@ -291,6 +294,14 @@ export default function App() {
         isOpen={isTauriModalOpen}
         onClose={() => setIsTauriModalOpen(false)}
       />
+
+      {activeProject && (
+        <ExportReportModal
+          isOpen={isExportModalOpen}
+          onClose={() => setIsExportModalOpen(false)}
+          project={activeProject}
+        />
+      )}
     </div>
   );
 }

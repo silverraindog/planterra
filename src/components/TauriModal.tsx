@@ -9,7 +9,11 @@ import {
   Check,
   Code2,
   Box,
-  CheckCircle2
+  CheckCircle2,
+  GitBranch,
+  Tag,
+  ExternalLink,
+  Layers
 } from 'lucide-react';
 
 interface TauriModalProps {
@@ -18,26 +22,75 @@ interface TauriModalProps {
 }
 
 export const TauriModal: React.FC<TauriModalProps> = ({ isOpen, onClose }) => {
-  const [selectedFile, setSelectedFile] = useState<'main' | 'mcp' | 'db' | 'cargo'>('main');
+  const [selectedFile, setSelectedFile] = useState<'workflow' | 'main' | 'mcp' | 'db' | 'cargo'>('workflow');
   const [copiedCode, setCopiedCode] = useState(false);
 
   if (!isOpen) return null;
 
   const fileSnippets = {
+    workflow: `# .github/workflows/release.yml
+# Multi-Platform Matrix Build following Semantic Versioning (https://semver.org/)
+name: Release & Multi-Platform Build (SemVer)
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SemVer release version (e.g. 1.0.0)'
+        default: '0.1.0'
+
+jobs:
+  validate-semver:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate SemVer 2.0.0 (https://semver.org/)
+        run: |
+          # Validates against official SemVer 2.0.0 regex
+          # Extracts clean version and outputs tag name
+
+  build-tauri:
+    needs: validate-semver
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: 'windows-latest'
+            artifact: 'PlanTerra-Windows-x64 (.msi, .exe)'
+          - platform: 'macos-latest'
+            artifact: 'PlanTerra-macOS-Universal (.dmg, .app)'
+          - platform: 'ubuntu-22.04'
+            artifact: 'PlanTerra-Linux-x64 (.AppImage, .deb)'
+    runs-on: \${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: \${{ needs.validate-semver.outputs.version_tag }}
+          releaseName: 'PlanTerra v\${{ needs.validate-semver.outputs.clean_version }}'`,
     main: `// src-tauri/src/main.rs
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod db;
 mod mcp_server;
+mod rig_agent;
 
 use db::{Database, ProjectRecord};
 use mcp_server::{JsonRpcRequest, JsonRpcResponse, RustMcpServer};
+use rig_agent::RigManager;
 use std::sync::Mutex;
 use tauri::State;
 
 struct AppState {
     db: Mutex<Option<Database>>,
     mcp: Mutex<RustMcpServer>,
+    rig: Mutex<RigManager>,
 }
 
 #[tauri::command]
@@ -56,11 +109,14 @@ fn main() {
         .manage(AppState {
             db: Mutex::new(Database::new("planterra.sqlite".into()).ok()),
             mcp: Mutex::new(RustMcpServer::new()),
+            rig: Mutex::new(RigManager::new()),
         })
         .invoke_handler(tauri::generate_handler![
             save_project_native,
             load_projects_native,
-            call_rust_mcp
+            delete_project_native,
+            call_rust_mcp,
+            call_rig_agent
         ])
         .run(tauri::generate_context!())
         .expect("error running PlanTerra Tauri app");
@@ -85,10 +141,8 @@ impl RustMcpServer {
     pub fn handle_request(&self, req: JsonRpcRequest) -> JsonRpcResponse {
         match req.method.as_str() {
             "initialize" => JsonRpcResponse { ... },
-            "tools/list" => JsonRpcResponse {
-                // search_multi_engine, generate_seasonal_schedule, sync_sqlite_db
-            },
-            "tools/call" => { ... }
+            "tools/list" => JsonRpcResponse { ... },
+            "tools/call" => JsonRpcResponse { ... },
         }
     }
 }`,
@@ -104,7 +158,7 @@ impl Database {
         let conn = Connection::open(&path)?;
         conn.execute_batch(r#"
             CREATE TABLE IF NOT EXISTS projects (...);
-            CREATE TABLE IF NOT EXISTS plants (...);
+            CREATE TABLE IF NOT EXISTS components (...);
             CREATE TABLE IF NOT EXISTS materials (...);
             CREATE TABLE IF NOT EXISTS maintenance_tasks (...);
         "#)?;
@@ -123,7 +177,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.38", features = ["full"] }
 reqwest = { version = "0.12", features = ["json"] }
-dirs = "5.0"`
+dirs = "5.0"
+rig-core = "0.47"`
   };
 
   const handleCopyCode = () => {
@@ -135,7 +190,7 @@ dirs = "5.0"`
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto">
       <div
-        className="w-full max-w-3xl bg-stone-900 border border-stone-750 rounded-2xl shadow-2xl text-stone-100 overflow-hidden my-8"
+        className="w-full max-w-4xl bg-stone-900 border border-stone-750 rounded-2xl shadow-2xl text-stone-100 overflow-hidden my-8"
         style={{ backgroundColor: '#1c1917' }}
       >
         {/* Header */}
@@ -146,13 +201,13 @@ dirs = "5.0"`
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-stone-100">Cross-Platform Tauri & Rust Backend</h2>
+                <h2 className="text-base font-bold text-stone-100">Cross-Platform Desktop & GitHub Actions Matrix</h2>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-400 border border-cyan-800">
-                  v2.0 Native
+                  Tauri v2 • SemVer 2.0.0
                 </span>
               </div>
               <p className="text-xs text-stone-400">
-                Runs as a high-performance native desktop application on Windows, macOS, and Linux
+                Automated multi-platform CI/CD compiling 3 platform releases (Windows, Linux, macOS)
               </p>
             </div>
           </div>
@@ -166,52 +221,100 @@ dirs = "5.0"`
 
         {/* Content */}
         <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto text-xs">
-          {/* Quick Info Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="p-3 bg-stone-850 rounded-xl border border-stone-800">
-              <span className="text-stone-400 text-[10px] uppercase font-mono block">Windows Target</span>
-              <span className="font-semibold text-stone-200 block mt-0.5">MSI / EXE Installer</span>
-              <span className="text-[10px] text-cyan-400 font-mono">x86_64-pc-windows-msvc</span>
+          {/* 3 Platform Targets Matrix */}
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <span className="font-bold text-stone-200 flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-cyan-400" />
+                Compiled Platform Deliverables (3 Files)
+              </span>
+              <a
+                href="https://semver.org/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[11px] text-amber-400 hover:underline flex items-center gap-1"
+              >
+                <span>Semantic Versioning Spec</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
             </div>
-            <div className="p-3 bg-stone-850 rounded-xl border border-stone-800">
-              <span className="text-stone-400 text-[10px] uppercase font-mono block">macOS Target</span>
-              <span className="font-semibold text-stone-200 block mt-0.5">DMG / APP Bundle</span>
-              <span className="text-[10px] text-cyan-400 font-mono">Universal (Intel + Apple Silicon)</span>
-            </div>
-            <div className="p-3 bg-stone-850 rounded-xl border border-stone-800">
-              <span className="text-stone-400 text-[10px] uppercase font-mono block">Linux Target</span>
-              <span className="font-semibold text-stone-200 block mt-0.5">Debian (.deb) & AppImage</span>
-              <span className="text-[10px] text-cyan-400 font-mono">x86_64-unknown-linux-gnu</span>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3.5 bg-stone-850 rounded-xl border border-stone-800 hover:border-cyan-500/40 transition-colors">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-stone-400 text-[10px] uppercase font-mono">1. Windows Target</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 font-mono">x86_64</span>
+                </div>
+                <span className="font-bold text-stone-200 block text-xs">PlanTerra Setup (.msi & .exe)</span>
+                <p className="text-[11px] text-stone-400 mt-1">
+                  Compiled on <code className="text-stone-300">windows-latest</code> runner via WiX & NSIS bundlers.
+                </p>
+              </div>
+
+              <div className="p-3.5 bg-stone-850 rounded-xl border border-stone-800 hover:border-cyan-500/40 transition-colors">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-stone-400 text-[10px] uppercase font-mono">2. Linux Target</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 font-mono">x86_64</span>
+                </div>
+                <span className="font-bold text-stone-200 block text-xs">PlanTerra (.AppImage & .deb)</span>
+                <p className="text-[11px] text-stone-400 mt-1">
+                  Compiled on <code className="text-stone-300">ubuntu-22.04</code> with WebKit2GTK and AppIndicator.
+                </p>
+              </div>
+
+              <div className="p-3.5 bg-stone-850 rounded-xl border border-stone-800 hover:border-cyan-500/40 transition-colors">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-stone-400 text-[10px] uppercase font-mono">3. macOS Target</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 font-mono">Universal</span>
+                </div>
+                <span className="font-bold text-stone-200 block text-xs">PlanTerra (.dmg & .app)</span>
+                <p className="text-[11px] text-stone-400 mt-1">
+                  Compiled on <code className="text-stone-300">macos-latest</code> for Apple Silicon & Intel.
+                </p>
+              </div>
             </div>
           </div>
 
-          {/* Quick Run Commands */}
-          <div className="p-4 bg-stone-850 rounded-xl border border-stone-800 space-y-2">
-            <h3 className="font-bold text-stone-200 flex items-center gap-2">
-              <Terminal className="w-3.5 h-3.5 text-cyan-400" />
-              Build Commands
+          {/* SemVer Version Bumper & Release Instructions */}
+          <div className="p-4 bg-stone-850 rounded-xl border border-stone-800 space-y-2.5">
+            <h3 className="font-bold text-stone-200 flex items-center gap-1.5">
+              <Tag className="w-3.5 h-3.5 text-amber-400" />
+              Automated SemVer Bumping & Release Trigger
             </h3>
-            <div className="space-y-1.5">
-              <div className="p-2.5 bg-black/60 rounded-lg font-mono text-[11px] text-stone-300 border border-stone-800">
-                <span className="text-stone-500"># 1. Install Tauri CLI if needed</span>{"\n"}
-                <span className="text-cyan-400">cargo install tauri-cli --version "^2.0.0"</span>
+            <p className="text-[11px] text-stone-400">
+              Run any of these commands to increment the version according to <a href="https://semver.org/" target="_blank" rel="noopener noreferrer" className="text-amber-400 underline">Semantic Versioning 2.0.0</a> (MAJOR.MINOR.PATCH) and sync all config files:
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="p-2.5 bg-black/60 rounded-lg font-mono text-[11px] border border-stone-800">
+                <span className="text-stone-400 block text-[10px]">Bugfixes / Tweaks</span>
+                <span className="text-emerald-400 font-bold">npm run release:patch</span>
+                <span className="text-stone-500 block text-[10px] mt-0.5">1.0.0 → 1.0.1</span>
               </div>
-              <div className="p-2.5 bg-black/60 rounded-lg font-mono text-[11px] text-stone-300 border border-stone-800">
-                <span className="text-stone-500"># 2. Run Desktop application with hot-reloading</span>{"\n"}
-                <span className="text-cyan-400">cargo tauri dev</span>
+              <div className="p-2.5 bg-black/60 rounded-lg font-mono text-[11px] border border-stone-800">
+                <span className="text-stone-400 block text-[10px]">New Backward-Compatible Features</span>
+                <span className="text-sky-400 font-bold">npm run release:minor</span>
+                <span className="text-stone-500 block text-[10px] mt-0.5">1.0.1 → 1.1.0</span>
               </div>
-              <div className="p-2.5 bg-black/60 rounded-lg font-mono text-[11px] text-stone-300 border border-stone-800">
-                <span className="text-stone-500"># 3. Create optimized cross-platform native release installer</span>{"\n"}
-                <span className="text-cyan-400">cargo tauri build</span>
+              <div className="p-2.5 bg-black/60 rounded-lg font-mono text-[11px] border border-stone-800">
+                <span className="text-stone-400 block text-[10px]">Breaking Architecture Changes</span>
+                <span className="text-amber-400 font-bold">npm run release:major</span>
+                <span className="text-stone-500 block text-[10px] mt-0.5">1.1.0 → 2.0.0</span>
               </div>
+            </div>
+
+            <div className="p-2.5 bg-black/60 rounded-lg font-mono text-[11px] text-stone-300 border border-stone-800">
+              <span className="text-stone-500"># Pushing git tags triggers the GitHub Actions matrix build:</span>{"\n"}
+              <span className="text-cyan-400">git tag -a v1.0.0 -m "Release v1.0.0" && git push origin main --tags</span>
             </div>
           </div>
 
-          {/* Rust Code Browser */}
+          {/* Code Viewer: Workflow & Rust Backend */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 {[
+                  { id: 'workflow', label: 'release.yml' },
                   { id: 'main', label: 'main.rs' },
                   { id: 'mcp', label: 'mcp_server.rs' },
                   { id: 'db', label: 'db.rs' },

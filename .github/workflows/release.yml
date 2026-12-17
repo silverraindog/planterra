@@ -1,0 +1,195 @@
+name: Release & Multi-Platform Build (SemVer)
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SemVer release version (e.g. 1.0.0, 1.2.0, or 2.0.0-rc.1)'
+        required: true
+        default: '0.1.0'
+      bump_type:
+        description: 'SemVer bump level if automatic'
+        type: choice
+        options:
+          - 'patch'
+          - 'minor'
+          - 'major'
+          - 'exact'
+        default: 'exact'
+
+permissions:
+  contents: write
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. SemVer Validation & Metadata Job
+  # ---------------------------------------------------------------------------
+  validate-semver:
+    runs-on: ubuntu-latest
+    outputs:
+      clean_version: ${{ steps.semver.outputs.clean_version }}
+      version_tag: ${{ steps.semver.outputs.version_tag }}
+      is_prerelease: ${{ steps.semver.outputs.is_prerelease }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Validate & Parse SemVer (https://semver.org/)
+        id: semver
+        run: |
+          RAW_VERSION=""
+          if [ "${{ github.event_name }}" = "push" ]; then
+            # Extract tag name from ref (e.g. refs/tags/v1.0.0 -> v1.0.0)
+            RAW_VERSION="${GITHUB_REF#refs/tags/}"
+          else
+            RAW_VERSION="${{ github.event.inputs.version }}"
+          fi
+
+          # Strip leading 'v' if present for clean SemVer
+          CLEAN_VERSION="${RAW_VERSION#v}"
+
+          # Strict SemVer 2.0.0 Regular Expression (https://semver.org/)
+          SEMVER_REGEX="^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$"
+
+          if [[ ! "$CLEAN_VERSION" =~ $SEMVER_REGEX ]]; then
+            echo "::error::Version '$CLEAN_VERSION' is not a valid Semantic Version per https://semver.org/ specifications!"
+            exit 1
+          fi
+
+          echo "Valid SemVer detected: $CLEAN_VERSION"
+          TAG_NAME="v$CLEAN_VERSION"
+
+          # Determine if it is a pre-release (contains hyphen like -beta, -rc)
+          IS_PRERELEASE="false"
+          if [[ "$CLEAN_VERSION" =~ - ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          echo "clean_version=$CLEAN_VERSION" >> $GITHUB_OUTPUT
+          echo "version_tag=$TAG_NAME" >> $GITHUB_OUTPUT
+          echo "is_prerelease=$IS_PRERELEASE" >> $GITHUB_OUTPUT
+
+  # ---------------------------------------------------------------------------
+  # 2. Multi-Platform Build Matrix (Windows, Linux, macOS)
+  # ---------------------------------------------------------------------------
+  build-tauri:
+    needs: validate-semver
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: 'windows-latest'
+            os_name: 'windows'
+            artifact_name: 'PlanTerra-Windows-x64'
+            bundle_ext: 'msi,exe'
+          - platform: 'ubuntu-22.04'
+            os_name: 'linux'
+            artifact_name: 'PlanTerra-Linux-x64'
+            bundle_ext: 'AppImage,deb'
+          - platform: 'macos-latest'
+            os_name: 'macos'
+            artifact_name: 'PlanTerra-macOS-Universal'
+            bundle_ext: 'dmg,app'
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (v22)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Setup Rust Stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Rust Cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      # Linux-specific build dependencies for WebKit and GTK3
+      - name: Install Linux Build Dependencies (Ubuntu)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libssl-dev \
+            libayatana-appindicator3-dev
+
+      - name: Sync SemVer into package.json & tauri.conf.json
+        shell: bash
+        run: |
+          VERSION="${{ needs.validate-semver.outputs.clean_version }}"
+          echo "Applying SemVer $VERSION across configs..."
+
+          # Update package.json
+          node -e "
+            const pkg = require('./package.json');
+            pkg.version = '$VERSION';
+            require('fs').writeFileSync('./package.json', JSON.stringify(pkg, null, 2) + '\n');
+          "
+
+          # Update tauri.conf.json
+          node -e "
+            const tauri = require('./src-tauri/tauri.conf.json');
+            tauri.version = '$VERSION';
+            require('fs').writeFileSync('./src-tauri/tauri.conf.json', JSON.stringify(tauri, null, 2) + '\n');
+          "
+
+      - name: Install Frontend Dependencies
+        run: npm ci
+
+      - name: Build Desktop Application (Tauri Action)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ needs.validate-semver.outputs.version_tag }}
+          releaseName: 'PlanTerra v${{ needs.validate-semver.outputs.clean_version }}'
+          releaseBody: |
+            ## PlanTerra v${{ needs.validate-semver.outputs.clean_version }}
+            
+            Multi-platform desktop release built according to [Semantic Versioning 2.0.0](https://semver.org/).
+            
+            ### Included Platform Artifacts:
+            - **Windows**: `.msi` / `.exe` installer (x86_64)
+            - **Linux**: `.AppImage` standalone & `.deb` package (x86_64)
+            - **macOS**: `.dmg` disk image (Universal: Intel & Apple Silicon)
+            
+            ### Features:
+            - Model Context Protocol (MCP) multi-engine search & tool execution
+            - Rig.rs (`rig-core 0.47`) modular AI provider engine
+            - Relational SQLite local persistence & SQL console
+            - Google Drive cloud backup synchronization
+            - Weather-aware seasonal milestones & planting schedules
+          releaseDraft: false
+          prerelease: ${{ needs.validate-semver.outputs.is_prerelease == 'true' }}
+
+      - name: Upload Platform Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            src-tauri/target/release/bundle/**/*.msi
+            src-tauri/target/release/bundle/**/*.exe
+            src-tauri/target/release/bundle/**/*.dmg
+            src-tauri/target/release/bundle/**/*.AppImage
+            src-tauri/target/release/bundle/**/*.deb
+          if-no-files-found: warn
