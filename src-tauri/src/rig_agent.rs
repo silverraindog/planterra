@@ -10,6 +10,7 @@ pub struct RigAgentResponse {
     pub output: String,
 }
 
+#[derive(Clone)]
 pub struct RigManager {
     gemini_key: Option<String>,
 }

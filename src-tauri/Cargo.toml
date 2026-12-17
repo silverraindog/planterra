@@ -24,7 +24,7 @@ thiserror = "1.0"
 anyhow = "1.0"
 
 # Rig.rs - The modular Rust library for building LLM applications & agents (https://rig.rs/)
-rig-core = "0.47"
+rig = { package = "rig-core", version = "0.47" }
 
 [profile.release]
 panic = "abort"

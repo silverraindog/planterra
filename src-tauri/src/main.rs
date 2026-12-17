@@ -61,8 +61,11 @@ async fn call_rig_agent(
     prompt: String,
     state: State<'_, AppState>,
 ) -> Result<RigAgentResponse, String> {
-    let rig = state.rig.lock().map_err(|e| e.to_string())?;
-    rig.prompt_gemini(&preamble, &prompt)
+    let rig_manager = {
+        let rig = state.rig.lock().map_err(|e| e.to_string())?;
+        rig.clone()
+    };
+    rig_manager.prompt_gemini(&preamble, &prompt)
         .await
         .map_err(|e| e.to_string())
 }
