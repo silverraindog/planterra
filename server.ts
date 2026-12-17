@@ -1002,6 +1002,125 @@ app.get('/api/region/detect', async (req: Request, res: Response) => {
 });
 
 // -----------------------------------------------------------------------------
+// Simulated Receipt Details Synthesis (AI via Gemini or Deterministic Fallback)
+// -----------------------------------------------------------------------------
+app.post('/api/receipt/generate-details', async (req: Request, res: Response) => {
+  const title = typeof req.body.title === 'string' ? req.body.title.trim().slice(0, 160) : 'Project Hardware & Materials';
+  const vendor = typeof req.body.vendor === 'string' ? req.body.vendor.trim().slice(0, 120) : '';
+  const category = typeof req.body.category === 'string' ? req.body.category.trim().slice(0, 80) : 'Materials';
+  const amount = Number.isFinite(Number(req.body.amount)) && Number(req.body.amount) > 0 ? Number(req.body.amount) : 100;
+  const currency = typeof req.body.currency === 'string' && /^[A-Z]{3}$/.test(req.body.currency) ? req.body.currency : 'USD';
+  const date = typeof req.body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.date) ? req.body.date : new Date().toISOString().slice(0, 10);
+
+  const taxRatePct = currency === 'ZAR' ? 15.0 : 8.25;
+  const subtotal = Number((amount / (1 + taxRatePct / 100)).toFixed(2));
+  const taxAmount = Number((amount - subtotal).toFixed(2));
+
+  let merchant = vendor;
+  if (!merchant) {
+    if (/lumber|timber|wood/i.test(category + title)) {
+      merchant = 'Valley Timber & Structural Milling';
+    } else if (/solar|electric|battery|inverter/i.test(category + title)) {
+      merchant = 'Apex Solar & Electric Wholesale';
+    } else if (/hardware|fastener|screw|bolt/i.test(category + title)) {
+      merchant = 'National Industrial Fastener Depot';
+    } else if (/pipe|plumb|rain|irrigation/i.test(category + title)) {
+      merchant = 'Precision Piping & Fluid Supplies';
+    } else {
+      merchant = 'Metro Builder Supply & Hardware';
+    }
+  }
+
+  if (ai) {
+    try {
+      const prompt = `Synthesize realistic, professional commercial thermal receipt data for purchase of: "${title}" (category: "${category}") from vendor "${merchant}".
+Total amount: ${amount} ${currency}.
+Date: ${date}.
+Generate a realistic merchant name, physical address, phone, register/cashier tag, 1 to 3 realistic itemized lines whose total equals roughly ${subtotal}, tax of ${taxAmount}, and a short customer service footer note.`;
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        input: prompt,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              merchantName: { type: 'string' },
+              storeAddress: { type: 'string' },
+              storePhone: { type: 'string' },
+              cashier: { type: 'string' },
+              items: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    description: { type: 'string' },
+                    quantity: { type: 'string' },
+                    unitPrice: { type: 'number' },
+                    total: { type: 'number' },
+                  },
+                  required: ['description', 'quantity', 'unitPrice', 'total'],
+                },
+              },
+              subtotal: { type: 'number' },
+              taxAmount: { type: 'number' },
+              footerMessage: { type: 'string' },
+            },
+            required: ['merchantName', 'storeAddress', 'items', 'subtotal', 'taxAmount'],
+          },
+        },
+      });
+
+      const outputText = interaction.output_text?.trim();
+      if (outputText) {
+        const parsed = JSON.parse(outputText);
+        if (parsed && typeof parsed === 'object' && Array.isArray(parsed.items) && parsed.items.length > 0) {
+          return res.json({
+            merchantName: String(parsed.merchantName || merchant).slice(0, 60),
+            storeAddress: String(parsed.storeAddress || '480 Commercial Blvd').slice(0, 80),
+            storePhone: String(parsed.storePhone || '(555) 019-4820').slice(0, 30),
+            cashier: String(parsed.cashier || 'REG #02 / OP 14').slice(0, 30),
+            items: parsed.items.slice(0, 6).map((it: any) => ({
+              description: String(it.description || title).slice(0, 36).toUpperCase(),
+              quantity: String(it.quantity || '1').slice(0, 8),
+              unitPrice: Number(it.unitPrice) || subtotal,
+              total: Number(it.total) || subtotal,
+            })),
+            subtotal: typeof parsed.subtotal === 'number' ? parsed.subtotal : subtotal,
+            taxAmount: typeof parsed.taxAmount === 'number' ? parsed.taxAmount : taxAmount,
+            footerMessage: String(parsed.footerMessage || 'THANK YOU FOR YOUR BUSINESS!\nRETAIN RECEIPT FOR AUDIT & WARRANTY').slice(0, 160),
+          });
+        }
+      }
+    } catch (err: any) {
+      console.warn('AI receipt generation failed, using structured fallback:', err?.message || err);
+    }
+  }
+
+  // Fallback realistic synthesis
+  return res.json({
+    merchantName: merchant.toUpperCase(),
+    storeAddress: '480 COMMERCIAL BLVD, BLDG 4',
+    storePhone: '(555) 019-4820',
+    cashier: 'REG #01 / OP 08',
+    items: [
+      {
+        description: title.slice(0, 32).toUpperCase(),
+        quantity: '1',
+        unitPrice: subtotal,
+        total: subtotal,
+      },
+    ],
+    subtotal,
+    taxAmount,
+    footerMessage: 'THANK YOU FOR YOUR BUSINESS!\nRETAIN RECEIPT FOR WARRANTY & PROJECT AUDIT',
+  });
+});
+
+// -----------------------------------------------------------------------------
 // Helpers: Bounded MCP Logs, Safe URL Citations & Live Weather Forecast MCP Tool
 // -----------------------------------------------------------------------------
 const MAX_MCP_LOGS = 200;

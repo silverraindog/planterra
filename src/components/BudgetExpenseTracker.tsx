@@ -16,10 +16,13 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   BarChart3,
+  Camera,
   Check,
   CheckCircle2,
   Download,
+  Eye,
   Globe,
+  Image as ImageIcon,
   Info,
   Pencil,
   Plus,
@@ -27,8 +30,10 @@ import {
   RefreshCw,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   TrendingUp,
+  Upload,
   Wallet,
   X,
 } from 'lucide-react';
@@ -56,6 +61,10 @@ import {
   resolveConversionRate,
 } from '../services/currencyService';
 import { ResolvedRegion } from '../services/regionService';
+import { CameraCaptureModal } from './CameraCaptureModal';
+import { ReceiptViewerModal } from './ReceiptViewerModal';
+import { SimulatedReceiptModal } from './SimulatedReceiptModal';
+import { compressImage } from '../services/imageCompressionService';
 
 interface BudgetExpenseTrackerProps {
   project: Project;
@@ -79,6 +88,7 @@ type ChartView = 'compare' | 'variance' | 'trend';
 type LedgerTab = 'materials' | 'expenses';
 type MaterialStatusFilter = 'all' | 'over' | 'under' | 'on_track' | 'pending';
 type ExpenseLinkFilter = 'all' | 'linked' | 'unbudgeted';
+type ExpenseProofFilter = 'all' | 'has_receipt' | 'has_work_photo' | 'missing_receipt';
 type ExpenseSort = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
 
 const DEFAULT_CATEGORIES = [
@@ -206,6 +216,11 @@ interface ExpenseFormState {
   paymentMethod: string;
   notes: string;
   markPurchased: boolean;
+  receiptImageUrl?: string;
+  receiptThumbUrl?: string;
+  receiptSource?: 'upload' | 'camera' | 'simulated';
+  workPhotoUrl?: string;
+  workPhotoThumbUrl?: string;
 }
 
 export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
@@ -269,6 +284,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [materialStatusFilter, setMaterialStatusFilter] = useState<MaterialStatusFilter>('all');
   const [expenseLinkFilter, setExpenseLinkFilter] = useState<ExpenseLinkFilter>('all');
+  const [expenseProofFilter, setExpenseProofFilter] = useState<ExpenseProofFilter>('all');
   const [expenseSort, setExpenseSort] = useState<ExpenseSort>('date_desc');
 
   // Inline estimate editing
@@ -315,11 +331,82 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
     setRulesItemOver(String(config.itemOverrunThresholdPct));
   }, [config, effectiveCurrency, effectiveRate, showRules]);
 
-  // Expense form drawer
+  // Expense form drawer & receipt/photo attachments
   const [expenseForm, setExpenseForm] = useState<ExpenseFormState | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const ledgerRef = useRef<HTMLElement | null>(null);
+  const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
+  const workPhotoFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Modals for camera, simulated receipt, and viewer
+  const [cameraModalConfig, setCameraModalConfig] = useState<{
+    isOpen: boolean;
+    target: 'receipt' | 'workPhoto';
+    guideMode: 'receipt' | 'photo';
+    title: string;
+    subtitle: string;
+  }>({
+    isOpen: false,
+    target: 'receipt',
+    guideMode: 'receipt',
+    title: 'Capture Receipt Photo',
+    subtitle: 'Align the receipt within the guide frame',
+  });
+
+  const [simulatedReceiptModalOpen, setSimulatedReceiptModalOpen] = useState(false);
+
+  const [viewerModal, setViewerModal] = useState<{
+    isOpen: boolean;
+    imageUrl: string | null;
+    title: string;
+    subtitle?: string;
+    metaBadge?: string;
+    onDelete?: () => void;
+    downloadFilename?: string;
+  }>({
+    isOpen: false,
+    imageUrl: null,
+    title: '',
+  });
+
+  const handleFileUpload = async (file: File, target: 'receipt' | 'workPhoto') => {
+    try {
+      const compressed = await compressImage(file, {
+        maxWidth: 1400,
+        maxHeight: 1400,
+        quality: 0.82,
+        generateThumbnail: true,
+        thumbMaxWidth: 240,
+        thumbMaxHeight: 240,
+      });
+      if (target === 'receipt') {
+        setExpenseForm((prev) =>
+          prev
+            ? {
+                ...prev,
+                receiptImageUrl: compressed.dataUrl,
+                receiptThumbUrl: compressed.thumbnailUrl,
+                receiptSource: 'upload',
+              }
+            : null
+        );
+      } else {
+        setExpenseForm((prev) =>
+          prev
+            ? {
+                ...prev,
+                workPhotoUrl: compressed.dataUrl,
+                workPhotoThumbUrl: compressed.thumbnailUrl,
+              }
+            : null
+        );
+      }
+    } catch (err) {
+      console.error('Failed to process image:', err);
+      setFormError('Failed to process image. Please choose another file.');
+    }
+  };
 
   const allCategories = useMemo(() => {
     const set = new Set<string>(DEFAULT_CATEGORIES);
@@ -386,6 +473,11 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
       paymentMethod: 'Card',
       notes: '',
       markPurchased: Boolean(presetMaterial && !presetMaterial.purchased),
+      receiptImageUrl: undefined,
+      receiptThumbUrl: undefined,
+      receiptSource: undefined,
+      workPhotoUrl: undefined,
+      workPhotoThumbUrl: undefined,
     });
     setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 40);
   };
@@ -407,6 +499,11 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
       paymentMethod: exp.paymentMethod || 'Card',
       notes: exp.notes || '',
       markPurchased: false,
+      receiptImageUrl: exp.receiptImageUrl,
+      receiptThumbUrl: exp.receiptThumbUrl,
+      receiptSource: exp.receiptSource,
+      workPhotoUrl: exp.workPhotoUrl,
+      workPhotoThumbUrl: exp.workPhotoThumbUrl,
     });
     setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 40);
   };
@@ -498,6 +595,11 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
       receiptRef: expenseForm.receiptRef.trim().slice(0, 80) || undefined,
       paymentMethod: expenseForm.paymentMethod || undefined,
       notes: expenseForm.notes.trim().slice(0, 500) || undefined,
+      receiptImageUrl: expenseForm.receiptImageUrl,
+      receiptThumbUrl: expenseForm.receiptThumbUrl,
+      receiptSource: expenseForm.receiptSource,
+      workPhotoUrl: expenseForm.workPhotoUrl,
+      workPhotoThumbUrl: expenseForm.workPhotoThumbUrl,
     };
 
     onSaveExpense(entry, expenseForm.materialId ? expenseForm.markPurchased : undefined);
@@ -761,6 +863,9 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
       }
       if (expenseLinkFilter === 'linked' && !exp.materialId) return false;
       if (expenseLinkFilter === 'unbudgeted' && exp.materialId) return false;
+      if (expenseProofFilter === 'has_receipt' && !exp.receiptImageUrl) return false;
+      if (expenseProofFilter === 'has_work_photo' && !exp.workPhotoUrl) return false;
+      if (expenseProofFilter === 'missing_receipt' && exp.receiptImageUrl) return false;
       if (q) {
         const linkedName = exp.materialId ? materialById.get(exp.materialId)?.item || '' : '';
         const hay = `${exp.title} ${exp.category} ${exp.vendor || ''} ${exp.receiptRef || ''} ${exp.notes || ''} ${linkedName}`.toLowerCase();
@@ -778,7 +883,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
       }
       return b.date.localeCompare(a.date) || b.id.localeCompare(a.id);
     });
-  }, [expenses, categoryFilter, expenseLinkFilter, searchQuery, materialById, expenseSort, config.baseCurrency]);
+  }, [expenses, categoryFilter, expenseLinkFilter, expenseProofFilter, searchQuery, materialById, expenseSort, config.baseCurrency]);
 
   // Converter calculation
   const convRateInfo = useMemo(
@@ -1747,6 +1852,309 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
               </div>
             </div>
 
+            {/* Receipt & Work Photo Attachments */}
+            <div className="pt-3 border-t border-paper-200 dark:border-stone-800 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Receipt Attachment Box */}
+              <div className="p-3.5 rounded-xl bg-paper-100/70 dark:bg-stone-900/60 border border-paper-300 dark:border-stone-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-stone-900 dark:text-stone-100 flex items-center gap-1.5">
+                    <Receipt className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>Receipt / Invoice Proof</span>
+                  </span>
+                  {expenseForm.receiptImageUrl && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 font-medium">
+                      {expenseForm.receiptSource === 'simulated'
+                        ? 'AI Simulated'
+                        : expenseForm.receiptSource === 'camera'
+                          ? 'Camera'
+                          : 'Uploaded'}
+                    </span>
+                  )}
+                </div>
+
+                {expenseForm.receiptImageUrl ? (
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setViewerModal({
+                          isOpen: true,
+                          imageUrl: expenseForm.receiptImageUrl!,
+                          title: expenseForm.title || 'Attached Receipt',
+                          subtitle: expenseForm.vendor,
+                          metaBadge:
+                            expenseForm.receiptSource === 'simulated'
+                              ? 'AI Simulated Receipt'
+                              : expenseForm.receiptSource === 'camera'
+                                ? 'Camera Capture'
+                                : 'Uploaded File',
+                          downloadFilename: `receipt-${expenseForm.receiptRef || 'expense'}.png`,
+                          onDelete: () =>
+                            setExpenseForm((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    receiptImageUrl: undefined,
+                                    receiptThumbUrl: undefined,
+                                    receiptSource: undefined,
+                                  }
+                                : null
+                            ),
+                        })
+                      }
+                      className="relative group rounded-lg overflow-hidden border border-paper-300 dark:border-stone-700 bg-white dark:bg-stone-950 shrink-0 shadow-sm"
+                      title="Click to view full receipt"
+                    >
+                      <img
+                        src={expenseForm.receiptThumbUrl || expenseForm.receiptImageUrl}
+                        alt="Attached receipt"
+                        className="w-14 h-16 object-cover block"
+                      />
+                      <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                        <Eye className="w-4 h-4" />
+                      </div>
+                    </button>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="text-xs text-stone-700 dark:text-stone-300 font-medium truncate">
+                        {expenseForm.receiptRef ? `Ref: ${expenseForm.receiptRef}` : 'Receipt image attached'}
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setViewerModal({
+                              isOpen: true,
+                              imageUrl: expenseForm.receiptImageUrl!,
+                              title: expenseForm.title || 'Attached Receipt',
+                              subtitle: expenseForm.vendor,
+                              metaBadge:
+                                expenseForm.receiptSource === 'simulated'
+                                  ? 'AI Simulated Receipt'
+                                  : expenseForm.receiptSource === 'camera'
+                                    ? 'Camera Capture'
+                                    : 'Uploaded File',
+                              downloadFilename: `receipt-${expenseForm.receiptRef || 'expense'}.png`,
+                              onDelete: () =>
+                                setExpenseForm((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        receiptImageUrl: undefined,
+                                        receiptThumbUrl: undefined,
+                                        receiptSource: undefined,
+                                      }
+                                : null
+                                ),
+                            })
+                          }
+                          className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                        >
+                          View Full
+                        </button>
+                        <span className="text-stone-400">·</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpenseForm((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    receiptImageUrl: undefined,
+                                    receiptThumbUrl: undefined,
+                                    receiptSource: undefined,
+                                  }
+                                : null
+                            )
+                          }
+                          className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                      Attach thermal paper receipt, invoice scan, or camera photo:
+                    </p>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => receiptFileInputRef.current?.click()}
+                        className="inline-flex flex-col items-center justify-center gap-1 p-2 rounded-lg bg-white dark:bg-stone-850 border border-paper-300 dark:border-stone-700 hover:bg-paper-200/60 dark:hover:bg-stone-800 text-stone-700 dark:text-stone-300 text-[11px] transition-colors"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-stone-500" />
+                        <span>Upload</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCameraModalConfig({
+                            isOpen: true,
+                            target: 'receipt',
+                            guideMode: 'receipt',
+                            title: 'Capture Receipt Photo',
+                            subtitle: 'Align the receipt in the viewfinder frame and take the photo',
+                          })
+                        }
+                        className="inline-flex flex-col items-center justify-center gap-1 p-2 rounded-lg bg-white dark:bg-stone-850 border border-paper-300 dark:border-stone-700 hover:bg-paper-200/60 dark:hover:bg-stone-800 text-stone-700 dark:text-stone-300 text-[11px] transition-colors"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>Camera</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSimulatedReceiptModalOpen(true)}
+                        className="inline-flex flex-col items-center justify-center gap-1 p-2 rounded-lg bg-white dark:bg-stone-850 border border-paper-300 dark:border-stone-700 hover:bg-paper-200/60 dark:hover:bg-stone-800 text-stone-700 dark:text-stone-300 text-[11px] transition-colors"
+                        title="Simulate realistic thermal receipt documentation"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                        <span>AI Receipt</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Work Done Photo Box */}
+              <div className="p-3.5 rounded-xl bg-paper-100/70 dark:bg-stone-900/60 border border-paper-300 dark:border-stone-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-stone-900 dark:text-stone-100 flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span>Work Done / Delivery Photo</span>
+                  </span>
+                  {expenseForm.workPhotoUrl && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 font-medium">
+                      Attached
+                    </span>
+                  )}
+                </div>
+
+                {expenseForm.workPhotoUrl ? (
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setViewerModal({
+                          isOpen: true,
+                          imageUrl: expenseForm.workPhotoUrl!,
+                          title: `Work Photo: ${expenseForm.title || 'Work in progress'}`,
+                          subtitle: expenseForm.vendor,
+                          metaBadge: 'Site / Delivery Proof',
+                          downloadFilename: `work-photo-${expenseForm.id || 'expense'}.jpg`,
+                          onDelete: () =>
+                            setExpenseForm((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    workPhotoUrl: undefined,
+                                    workPhotoThumbUrl: undefined,
+                                  }
+                                : null
+                            ),
+                        })
+                      }
+                      className="relative group rounded-lg overflow-hidden border border-paper-300 dark:border-stone-700 bg-white dark:bg-stone-950 shrink-0 shadow-sm"
+                      title="Click to view full work photo"
+                    >
+                      <img
+                        src={expenseForm.workPhotoThumbUrl || expenseForm.workPhotoUrl}
+                        alt="Work photo"
+                        className="w-14 h-16 object-cover block"
+                      />
+                      <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                        <Eye className="w-4 h-4" />
+                      </div>
+                    </button>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="text-xs text-stone-700 dark:text-stone-300 font-medium truncate">
+                        Site proof / delivery photo attached
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setViewerModal({
+                              isOpen: true,
+                              imageUrl: expenseForm.workPhotoUrl!,
+                              title: `Work Photo: ${expenseForm.title || 'Work in progress'}`,
+                              subtitle: expenseForm.vendor,
+                              metaBadge: 'Site / Delivery Proof',
+                              downloadFilename: `work-photo-${expenseForm.id || 'expense'}.jpg`,
+                              onDelete: () =>
+                                setExpenseForm((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        workPhotoUrl: undefined,
+                                        workPhotoThumbUrl: undefined,
+                                      }
+                                : null
+                                ),
+                            })
+                          }
+                          className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 hover:underline"
+                        >
+                          View Full
+                        </button>
+                        <span className="text-stone-400">·</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpenseForm((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    workPhotoUrl: undefined,
+                                    workPhotoThumbUrl: undefined,
+                                  }
+                                : null
+                            )
+                          }
+                          className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                      Upload photo of delivered materials or construction work done:
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => workPhotoFileInputRef.current?.click()}
+                        className="inline-flex items-center justify-center gap-1.5 p-2 rounded-lg bg-white dark:bg-stone-850 border border-paper-300 dark:border-stone-700 hover:bg-paper-200/60 dark:hover:bg-stone-800 text-stone-700 dark:text-stone-300 text-[11px] transition-colors"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-stone-500" />
+                        <span>Upload Photo</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCameraModalConfig({
+                            isOpen: true,
+                            target: 'workPhoto',
+                            guideMode: 'photo',
+                            title: 'Capture Work Done Photo',
+                            subtitle: 'Photograph materials on site or work in progress',
+                          })
+                        }
+                        className="inline-flex items-center justify-center gap-1.5 p-2 rounded-lg bg-white dark:bg-stone-850 border border-paper-300 dark:border-stone-700 hover:bg-paper-200/60 dark:hover:bg-stone-800 text-stone-700 dark:text-stone-300 text-[11px] transition-colors"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                        <span>Camera</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
               {expenseForm.materialId && !expenseForm.id ? (
                 <label className="inline-flex items-center gap-2 text-stone-700 dark:text-stone-300 cursor-pointer">
@@ -2296,6 +2704,17 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                   <option value="unbudgeted">Unbudgeted only</option>
                 </select>
                 <select
+                  aria-label="Filter by receipt or work photo"
+                  value={expenseProofFilter}
+                  onChange={(e) => setExpenseProofFilter(e.target.value as ExpenseProofFilter)}
+                  className="px-2.5 py-1.5 rounded-lg text-xs bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 text-stone-900 dark:text-stone-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                >
+                  <option value="all">All proofs</option>
+                  <option value="has_receipt">Has receipt</option>
+                  <option value="has_work_photo">Has work photo</option>
+                  <option value="missing_receipt">Missing receipt</option>
+                </select>
+                <select
                   aria-label="Sort expenses"
                   value={expenseSort}
                   onChange={(e) => setExpenseSort(e.target.value as ExpenseSort)}
@@ -2577,6 +2996,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                   <th className="py-2.5 px-3">Description & link</th>
                   <th className="py-2.5 px-3">Category</th>
                   <th className="py-2.5 px-3">Vendor / ref</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Receipt & Photos</th>
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">Original paid</th>
                   <th className="py-2.5 px-3 text-right whitespace-nowrap">Amount ({effectiveCurrency})</th>
                   <th className="py-2.5 px-3 text-right">Actions</th>
@@ -2616,6 +3036,70 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                             {exp.receiptRef}
                           </span>
                         )}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {exp.receiptImageUrl ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setViewerModal({
+                                  isOpen: true,
+                                  imageUrl: exp.receiptImageUrl!,
+                                  title: `Receipt: ${exp.title}`,
+                                  subtitle: `${exp.vendor || 'Vendor'} · ${formatMoney(exp.amount, exp.currency)} · ${formatFullDate(exp.date)}`,
+                                  metaBadge:
+                                    exp.receiptSource === 'simulated'
+                                      ? 'AI Simulated Receipt'
+                                      : exp.receiptSource === 'camera'
+                                        ? 'Camera Capture'
+                                        : 'Uploaded File',
+                                  downloadFilename: `receipt-${exp.receiptRef || exp.id}.png`,
+                                })
+                              }
+                              className="group inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-paper-300 dark:border-stone-700 bg-white dark:bg-stone-800 hover:border-emerald-500 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/30 transition-all text-[11px]"
+                              title="Click to view full receipt"
+                            >
+                              <img
+                                src={exp.receiptThumbUrl || exp.receiptImageUrl}
+                                alt="Receipt"
+                                className="w-5 h-6 object-cover rounded bg-paper-100 dark:bg-stone-900 border border-paper-200 dark:border-stone-800 shrink-0"
+                              />
+                              <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                                Receipt
+                              </span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-stone-400 dark:text-stone-500 italic">None</span>
+                          )}
+
+                          {exp.workPhotoUrl && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setViewerModal({
+                                  isOpen: true,
+                                  imageUrl: exp.workPhotoUrl!,
+                                  title: `Work Photo: ${exp.title}`,
+                                  subtitle: `${formatFullDate(exp.date)} · ${exp.vendor || ''}`,
+                                  metaBadge: 'Site / Delivery Proof',
+                                  downloadFilename: `work-photo-${exp.id}.jpg`,
+                                })
+                              }
+                              className="group inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-paper-300 dark:border-stone-700 bg-white dark:bg-stone-800 hover:border-sky-500 hover:bg-sky-50/50 dark:hover:bg-sky-950/30 transition-all text-[11px]"
+                              title="Click to view work photo"
+                            >
+                              <img
+                                src={exp.workPhotoThumbUrl || exp.workPhotoUrl}
+                                alt="Work photo"
+                                className="w-5 h-6 object-cover rounded bg-paper-100 dark:bg-stone-900 border border-paper-200 dark:border-stone-800 shrink-0"
+                              />
+                              <span className="font-medium text-sky-700 dark:text-sky-400">
+                                Photo
+                              </span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                         <span className="text-stone-700 dark:text-stone-300">
@@ -2678,7 +3162,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
 
                 {filteredExpenses.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-xs text-stone-600 dark:text-stone-400 space-y-2">
+                    <td colSpan={8} className="py-8 text-center text-xs text-stone-600 dark:text-stone-400 space-y-2">
                       <p>
                         {expenses.length === 0
                           ? 'No expenses recorded yet. Record receipts to track actual spend against your estimates.'
@@ -2702,6 +3186,110 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
           </div>
         )}
       </section>
+
+      {/* Hidden file pickers for receipt and work photo */}
+      <input
+        ref={receiptFileInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/heic,image/gif"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            handleFileUpload(file, 'receipt');
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={workPhotoFileInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/heic,image/gif"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            handleFileUpload(file, 'workPhoto');
+            e.target.value = '';
+          }
+        }}
+      />
+
+      {/* Camera Capture Modal */}
+      <CameraCaptureModal
+        isOpen={cameraModalConfig.isOpen}
+        onClose={() => setCameraModalConfig((prev) => ({ ...prev, isOpen: false }))}
+        guideMode={cameraModalConfig.guideMode}
+        title={cameraModalConfig.title}
+        subtitle={cameraModalConfig.subtitle}
+        theme={theme}
+        onCapture={({ dataUrl, thumbnailUrl }) => {
+          if (cameraModalConfig.target === 'receipt') {
+            setExpenseForm((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    receiptImageUrl: dataUrl,
+                    receiptThumbUrl: thumbnailUrl,
+                    receiptSource: 'camera',
+                  }
+                : null
+            );
+          } else {
+            setExpenseForm((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    workPhotoUrl: dataUrl,
+                    workPhotoThumbUrl: thumbnailUrl,
+                  }
+                : null
+            );
+          }
+          setCameraModalConfig((prev) => ({ ...prev, isOpen: false }));
+        }}
+      />
+
+      {/* Simulated Receipt Generator Modal */}
+      <SimulatedReceiptModal
+        isOpen={simulatedReceiptModalOpen}
+        onClose={() => setSimulatedReceiptModalOpen(false)}
+        initialTitle={expenseForm?.title}
+        initialVendor={expenseForm?.vendor}
+        initialCategory={expenseForm?.category}
+        initialAmount={Number(expenseForm?.amount) || undefined}
+        initialCurrency={expenseForm?.currency}
+        initialDate={expenseForm?.date}
+        initialReceiptRef={expenseForm?.receiptRef}
+        initialPaymentMethod={expenseForm?.paymentMethod}
+        theme={theme}
+        onAttachReceipt={({ dataUrl, thumbnailUrl, receiptRef }) => {
+          setExpenseForm((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  receiptImageUrl: dataUrl,
+                  receiptThumbUrl: thumbnailUrl,
+                  receiptRef: prev.receiptRef || receiptRef,
+                  receiptSource: 'simulated',
+                }
+              : null
+          );
+          setSimulatedReceiptModalOpen(false);
+        }}
+      />
+
+      {/* High-Resolution Receipt & Work Photo Viewer Modal */}
+      <ReceiptViewerModal
+        isOpen={viewerModal.isOpen}
+        onClose={() => setViewerModal((prev) => ({ ...prev, isOpen: false }))}
+        imageUrl={viewerModal.imageUrl}
+        title={viewerModal.title}
+        subtitle={viewerModal.subtitle}
+        metaBadge={viewerModal.metaBadge}
+        downloadFilename={viewerModal.downloadFilename}
+        onDelete={viewerModal.onDelete}
+      />
     </div>
   );
 };

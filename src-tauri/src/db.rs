@@ -109,6 +109,8 @@ impl Database {
                 receipt_ref TEXT,
                 payment_method TEXT,
                 notes TEXT,
+                receipt_image TEXT,
+                work_photo TEXT,
                 FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
             );
             "#,
@@ -128,10 +130,13 @@ impl Database {
             );
         }
 
-        // Backfill layout_json and timeline_json columns if opening an older database file
+        // Backfill layout_json, timeline_json, budget_config_json, work_photos_json columns if opening an older database file
         let _ = conn.execute("ALTER TABLE projects ADD COLUMN layout_json TEXT", []);
         let _ = conn.execute("ALTER TABLE projects ADD COLUMN timeline_json TEXT", []);
         let _ = conn.execute("ALTER TABLE projects ADD COLUMN budget_config_json TEXT", []);
+        let _ = conn.execute("ALTER TABLE projects ADD COLUMN work_photos_json TEXT", []);
+        let _ = conn.execute("ALTER TABLE expenses ADD COLUMN receipt_image TEXT", []);
+        let _ = conn.execute("ALTER TABLE expenses ADD COLUMN work_photo TEXT", []);
 
         Ok(Database { db_path: path })
     }

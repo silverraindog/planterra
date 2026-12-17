@@ -24,6 +24,7 @@ import { BudgetBreakdownChart } from './BudgetBreakdownChart';
 import { WeatherForecastWidget } from './WeatherForecastWidget';
 import { ProjectGanttChart } from './ProjectGanttChart';
 import { BudgetExpenseTracker } from './BudgetExpenseTracker';
+import { WorkPhotosGallery } from './WorkPhotosGallery';
 import {
   fetchExchangeRates,
   formatMoney,
@@ -36,6 +37,7 @@ import {
   FileText,
   Table,
   Calendar,
+  Camera,
   CheckSquare,
   Wrench,
   Database,
@@ -93,7 +95,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   onOpenExportModal,
   onOpenSettingsModal,
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'tables' | 'budget' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
   const [weatherForecast, setWeatherForecast] = useState<WeatherForecast | null>(null);
 
   const budgetConfig = useMemo(() => normalizeBudgetConfig(project.budgetConfig), [project.budgetConfig]);
@@ -815,6 +817,15 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                   : undefined,
             alertTone: urgentBudgetAlertCount > 0,
           },
+          {
+            id: 'photos',
+            label: 'Work Photos',
+            icon: Camera,
+            count:
+              (project.workPhotos?.length || 0) + (project.expenses?.filter((e) => e.workPhotoUrl)?.length || 0) > 0
+                ? `${(project.workPhotos?.length || 0) + (project.expenses?.filter((e) => e.workPhotoUrl)?.length || 0)}`
+                : undefined,
+          },
           { id: 'layout', label: 'Layout Planner', icon: Grid2x2, count: layoutMarkerCount > 0 ? `${layoutMarkerCount}` : undefined },
           { id: 'gantt', label: 'Gantt Chart', icon: GanttChartSquare, count: ganttItemCount > 0 ? `${ganttItemCount}` : undefined },
           { id: 'schedule', label: 'Seasonal Schedule', icon: Calendar, count: `${componentsList.length}` },
@@ -891,6 +902,67 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             onAddMaterial={() => setShowAddMaterialModal(true)}
             onViewAllMaterials={() => setActiveTab('budget')}
           />
+
+          {/* Work-in-Progress Photos Strip on Overview */}
+          {((project.workPhotos && project.workPhotos.length > 0) || (project.expenses && project.expenses.some((e) => e.workPhotoUrl))) && (
+            <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-5 sm:p-6 shadow-sm dark:shadow-md space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                  <Camera className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  <span>Recent Work-in-Progress Photos</span>
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('photos')}
+                  className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1"
+                >
+                  <span>View gallery</span>
+                  <span>→</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3">
+                {[
+                  ...(project.workPhotos || []),
+                  ...(project.expenses || [])
+                    .filter((e) => e.workPhotoUrl)
+                    .map((e) => ({
+                      id: `exp-${e.id}`,
+                      title: e.title,
+                      imageUrl: e.workPhotoUrl!,
+                      thumbnailUrl: e.workPhotoThumbUrl || e.workPhotoUrl!,
+                      date: e.date,
+                      stageOrPhase: e.category,
+                    })),
+                ]
+                  .slice(0, 6)
+                  .map((photo) => (
+                    <div
+                      key={photo.id}
+                      onClick={() => setActiveTab('photos')}
+                      className="group cursor-pointer rounded-xl overflow-hidden border border-paper-300 dark:border-stone-800 bg-paper-100 dark:bg-stone-900 shadow-2xs hover:shadow-sm hover:border-emerald-500/60 transition-all"
+                    >
+                      <div className="aspect-square relative overflow-hidden">
+                        <img
+                          src={photo.thumbnailUrl || photo.imageUrl}
+                          alt={photo.title}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                        {photo.stageOrPhase && (
+                          <span className="absolute bottom-1 left-1 max-w-[90%] truncate text-[9px] font-semibold px-1.5 py-0.5 rounded bg-black/70 text-white backdrop-blur-xs">
+                            {photo.stageOrPhase}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2">
+                        <p className="text-[11px] font-medium text-stone-900 dark:text-stone-100 truncate">
+                          {photo.title}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
 
           {project.ideas && project.ideas.length > 0 && (
             <div>
@@ -1224,6 +1296,21 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           onChangeBaseCurrency={handleChangeBaseCurrency}
           onOpenAddMaterial={() => setShowAddMaterialModal(true)}
           onOpenSettings={onOpenSettingsModal}
+        />
+      )}
+
+      {/* TAB: WORK IN PROGRESS PHOTOS */}
+      {activeTab === 'photos' && (
+        <WorkPhotosGallery
+          key={project.id}
+          project={project}
+          theme={theme}
+          onUpdateWorkPhotos={(updatedPhotos) => {
+            onUpdateProject({
+              ...project,
+              workPhotos: updatedPhotos,
+            });
+          }}
         />
       )}
 

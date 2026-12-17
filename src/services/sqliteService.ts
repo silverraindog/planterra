@@ -8,6 +8,7 @@ import {
   Citation,
   ProjectLayout,
   ProjectTimeline,
+  ProjectWorkPhoto,
   ExpenseEntry,
   ProjectBudgetConfig,
   getTaskStatus,
@@ -102,7 +103,8 @@ function createTables(db: Database) {
       tips_pitfalls TEXT,
       layout_json TEXT,
       timeline_json TEXT,
-      budget_config_json TEXT
+      budget_config_json TEXT,
+      work_photos_json TEXT
     );
 
     CREATE TABLE IF NOT EXISTS components (
@@ -170,6 +172,8 @@ function createTables(db: Database) {
       receipt_ref TEXT,
       payment_method TEXT,
       notes TEXT,
+      receipt_image TEXT,
+      work_photo TEXT,
       FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
     );
   `);
@@ -197,6 +201,21 @@ function createTables(db: Database) {
   }
   if (!existingProjectCols.includes('budget_config_json')) {
     db.run(`ALTER TABLE projects ADD COLUMN budget_config_json TEXT;`);
+  }
+  if (!existingProjectCols.includes('work_photos_json')) {
+    db.run(`ALTER TABLE projects ADD COLUMN work_photos_json TEXT;`);
+  }
+
+  // Migrate existing SQLite databases that predate the expenses image columns
+  const expenseColsRes = db.exec(`PRAGMA table_info(expenses);`);
+  const existingExpenseCols = expenseColsRes.length
+    ? expenseColsRes[0].values.map((colRow) => String(colRow[1]))
+    : [];
+  if (!existingExpenseCols.includes('receipt_image')) {
+    db.run(`ALTER TABLE expenses ADD COLUMN receipt_image TEXT;`);
+  }
+  if (!existingExpenseCols.includes('work_photo')) {
+    db.run(`ALTER TABLE expenses ADD COLUMN work_photo TEXT;`);
   }
 
   persistDatabase();
@@ -239,8 +258,8 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
     `INSERT OR REPLACE INTO projects (
       id, name, category, description, location, timezone, hemisphere,
       climate_zone, dimensions, environment_conditions, primary_medium, is_seasonal,
-      created_at, updated_at, summary, construction_guide, tips_pitfalls, layout_json, timeline_json, budget_config_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      created_at, updated_at, summary, construction_guide, tips_pitfalls, layout_json, timeline_json, budget_config_json, work_photos_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
     [
       project.id,
       project.name,
@@ -262,6 +281,7 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
       project.layout ? JSON.stringify(project.layout) : null,
       project.timeline ? JSON.stringify(project.timeline) : null,
       project.budgetConfig ? JSON.stringify(normalizeBudgetConfig(project.budgetConfig)) : null,
+      project.workPhotos && project.workPhotos.length > 0 ? JSON.stringify(project.workPhotos) : null,
     ]
   );
 
@@ -349,8 +369,8 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
     db.run(
       `INSERT INTO expenses (
         id, project_id, material_id, title, category, amount, currency,
-        exchange_rate_to_base, date, vendor, receipt_ref, payment_method, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        exchange_rate_to_base, date, vendor, receipt_ref, payment_method, notes, receipt_image, work_photo
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         exp.id,
         project.id,
@@ -367,6 +387,8 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
         exp.receiptRef ? String(exp.receiptRef).slice(0, 80) : '',
         exp.paymentMethod ? String(exp.paymentMethod).slice(0, 60) : '',
         exp.notes ? String(exp.notes).slice(0, 500) : '',
+        exp.receiptImageUrl ? String(exp.receiptImageUrl) : null,
+        exp.workPhotoUrl ? String(exp.workPhotoUrl) : null,
       ]
     );
   }
@@ -484,6 +506,8 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
         receiptRef: eObj.receipt_ref ? String(eObj.receipt_ref) : undefined,
         paymentMethod: eObj.payment_method ? String(eObj.payment_method) : undefined,
         notes: eObj.notes ? String(eObj.notes) : undefined,
+        receiptImageUrl: eObj.receipt_image ? String(eObj.receipt_image) : undefined,
+        workPhotoUrl: eObj.work_photo ? String(eObj.work_photo) : undefined,
       };
     });
 
@@ -492,6 +516,7 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
     let layout: ProjectLayout | undefined;
     let timeline: ProjectTimeline | undefined;
     let budgetConfig: ProjectBudgetConfig | undefined;
+    let workPhotos: ProjectWorkPhoto[] = [];
     try {
       constructionGuide = JSON.parse(projectObj.construction_guide || '[]');
       tipsAndPitfalls = JSON.parse(projectObj.tips_pitfalls || '[]');
@@ -511,6 +536,12 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
         const parsed = JSON.parse(projectObj.budget_config_json);
         if (parsed && typeof parsed === 'object') {
           budgetConfig = normalizeBudgetConfig(parsed);
+        }
+      }
+      if (projectObj.work_photos_json) {
+        const parsed = JSON.parse(projectObj.work_photos_json);
+        if (Array.isArray(parsed)) {
+          workPhotos = parsed;
         }
       }
     } catch {
@@ -543,6 +574,7 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
       ...(layout ? { layout } : {}),
       ...(timeline ? { timeline } : {}),
       ...(budgetConfig ? { budgetConfig } : {}),
+      ...(workPhotos.length > 0 ? { workPhotos } : {}),
       citations,
       ideas: [],
     });

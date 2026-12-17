@@ -469,6 +469,27 @@ export interface ExpenseEntry {
   receiptRef?: string;
   paymentMethod?: string;
   notes?: string;
+  receiptImageUrl?: string; // Data URL or URI of receipt photo/document
+  receiptThumbUrl?: string; // Small thumbnail data URL
+  receiptSource?: 'upload' | 'camera' | 'simulated';
+  workPhotoUrl?: string; // Photo of work in progress or material delivery
+  workPhotoThumbUrl?: string;
+}
+
+export interface ProjectWorkPhoto {
+  id: string;
+  title: string;
+  caption?: string;
+  date: string; // YYYY-MM-DD
+  imageUrl: string; // Optimized data URL
+  thumbnailUrl?: string; // Thumbnail data URL
+  stageOrPhase?: string; // e.g. "Phase 1 - Framing"
+  componentId?: string; // Optional linked component
+  taskId?: string; // Optional linked maintenance task
+  expenseId?: string; // Optional linked expense
+  source?: 'upload' | 'camera' | 'simulated';
+  sizeBytes?: number;
+  createdAt?: string;
 }
 
 export interface ProjectBudgetConfig {
@@ -835,6 +856,9 @@ export interface Project {
   // Citations & Ideas
   citations: Citation[];
   ideas: ProjectIdea[];
+
+  // Work & progress documentation photos
+  workPhotos?: ProjectWorkPhoto[];
 }
 
 export interface MCPToolDef {
