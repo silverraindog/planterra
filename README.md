@@ -79,7 +79,7 @@ PlanTerra is a cross-platform, domain-agnostic project planning workspace for ga
 - **For desktop builds (optional)**:
   - [Rust](https://www.rust-lang.org/tools/install) stable toolchain and Cargo
   - Tauri CLI (`npm install -D @tauri-apps/cli` or `cargo install tauri-cli --version "^2.0.0"`)
-  - Platform prerequisites (on Ubuntu/Debian: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `build-essential`, `libssl-dev`, `libayatana-appindicator3-dev`)
+  - Platform prerequisites (on Ubuntu/Debian: `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `xdg-utils`, `rpm`, `build-essential`, `libssl-dev`)
   - App icons matching `src-tauri/tauri.conf.json` (`src-tauri/icons/`)
 - **For Google Drive sync (optional)**:
   - A Firebase project with Google Sign-In enabled and the Google Drive API enabled, configured in `firebase-applet-config.json` at the repository root.
@@ -184,15 +184,20 @@ With the server running locally, point an SSE-compatible MCP client to:
 ## Releases & CI/CD (Semantic Versioning)
 
 - **Continuous Integration (`.github/workflows/ci.yml`)**: Runs on pushes and pull requests to `main`. Validates frontend linting/build (`npm run lint`, `npm run build`) and runs `cargo check` inside `src-tauri/` on Ubuntu, Windows, and macOS.
-- **Multi-Platform Releases (`.github/workflows/release.yml`)**: Runs when pushing a SemVer tag matching `v*.*.*` (e.g., `v1.0.0`, `v1.2.0-rc.1`) or manually via **workflow_dispatch**.
-  1. Validates the version against the strict [SemVer 2.0.0](https://semver.org/) pattern and marks versions containing `-` as pre-releases.
-  2. Syncs the validated version into `package.json` and `src-tauri/tauri.conf.json`.
-  3. Builds and uploads platform artifacts and attaches them to a GitHub Release:
-     - **Windows (`windows-latest`)**: `.msi` / `.exe` (`PlanTerra-Windows-x64`)
-     - **Linux (`ubuntu-22.04`)**: `.AppImage` / `.deb` (`PlanTerra-Linux-x64`)
-     - **macOS (`macos-latest`)**: `.dmg` / `.app` (`PlanTerra-macOS-Universal`, `aarch64` + `x86_64`)
+- **Multi-Platform Releases & Packages (`.github/workflows/release.yml`)**: Runs when pushing a SemVer tag matching `v*.*.*` (e.g., `v0.1.0`, `v1.2.0-rc.1`) or manually via **Actions -> Release & Package -> Run workflow** (choosing `exact`, `patch`, `minor`, or `major`, with an optional draft toggle).
+  1. Validates the version against [SemVer 2.0.0](https://semver.org/) (auto-bumping above the latest `v*` tag and `package.json` for `patch`/`minor`/`major`) and marks versions containing `-` as pre-releases.
+  2. Syncs the resolved version across `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` via `scripts/bump-version.js`.
+  3. Builds all platform packages in parallel:
+     - **Windows (`windows-latest`)**: `.msi` and `-setup.exe` installers
+     - **Linux (`ubuntu-24.04`)**: `.AppImage`, `.deb`, and `.rpm` packages
+     - **macOS (`macos-latest`)**: Universal `.dmg` and `.app.tar.gz` (Apple Silicon & Intel)
+     - **Web / Server Archive**: `planterra-web-v<version>.tar.gz`
+     - **GitHub Packages (GHCR)**: Multi-stage Docker image published to `ghcr.io/<owner>/<repo>:<version>` (skipped when running as a draft; `latest` updated for stable releases)
+  4. Generates `SHA256SUMS.txt` and publishes a single GitHub Release with auto-generated release notes and all attached assets.
 
 ### Cutting a Release
+
+Either trigger **Release & Package** directly from the GitHub **Actions** tab, or push a version tag:
 
 ```bash
 npm run release:minor

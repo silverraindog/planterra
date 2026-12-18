@@ -1,0 +1,14 @@
+node_modules
+dist
+build
+coverage
+src-tauri
+scripts
+.git
+.github
+.aistudio
+.env*
+!.env.example
+*.log
+.DS_Store
+bun.lock
