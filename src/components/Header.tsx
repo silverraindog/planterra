@@ -15,7 +15,8 @@ import {
   Cpu,
   Sun,
   Moon,
-  Settings
+  Settings,
+  Briefcase
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 
@@ -39,6 +40,7 @@ interface HeaderProps {
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   onOpenSettingsModal: () => void;
+  onOpenPortfolioModal?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -61,6 +63,7 @@ export const Header: React.FC<HeaderProps> = ({
   theme,
   onToggleTheme,
   onOpenSettingsModal,
+  onOpenPortfolioModal,
 }) => {
   const [showProjectsDropdown, setShowProjectsDropdown] = useState(false);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
@@ -142,7 +145,20 @@ export const Header: React.FC<HeaderProps> = ({
                     </div>
                   )}
                 </div>
-                <div className="p-1.5 border-t border-paper-200 dark:border-stone-800">
+                <div className="p-1.5 border-t border-paper-200 dark:border-stone-800 space-y-1">
+                  {onOpenPortfolioModal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowProjectsDropdown(false);
+                        onOpenPortfolioModal();
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-xs font-medium text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-lg flex items-center gap-1.5 transition-colors"
+                    >
+                      <Briefcase className="w-3.5 h-3.5" />
+                      Portfolio Overview ({projects.length})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -162,6 +178,19 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Center/Right Action Controls */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Portfolio Overview Button */}
+          {onOpenPortfolioModal && (
+            <button
+              type="button"
+              onClick={onOpenPortfolioModal}
+              title="Cross-Project Portfolio Overview"
+              className="hidden xl:flex items-center gap-1.5 bg-white hover:bg-paper-200/70 dark:bg-stone-800 dark:hover:bg-stone-700/80 border border-paper-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 text-xs px-2.5 py-1.5 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Briefcase className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              <span>Portfolio</span>
+            </button>
+          )}
+
           {/* Create Project Button */}
           <button
             type="button"

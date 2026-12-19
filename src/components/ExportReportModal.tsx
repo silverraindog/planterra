@@ -35,11 +35,19 @@ import {
   downloadReleaseNotesMarkdown,
 } from '../services/reportExportService';
 import { bumpSemverTag, getGitHubUrls } from '../services/githubService';
+import {
+  formatMoney,
+  getCachedExchangeRates,
+  resolveConversionRate,
+} from '../services/currencyService';
+import { ResolvedRegion } from '../services/regionService';
+import { computeBudgetSummaryAndAlerts, expenseAmountInBase, normalizeBudgetConfig } from '../types/project';
 
 interface ExportReportModalProps {
   isOpen: boolean;
   onClose: () => void;
   project: Project;
+  resolvedRegion?: ResolvedRegion;
   githubRepo?: string;
   onOpenGitHubSettings?: () => void;
 }
@@ -50,6 +58,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
   isOpen,
   onClose,
   project,
+  resolvedRegion,
   githubRepo = '',
   onOpenGitHubSettings,
 }) => {
@@ -78,19 +87,40 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
     setBaselineFeedback(null);
   }, [isOpen, project.id, project.name]);
 
+  const budgetCfg = useMemo(() => normalizeBudgetConfig(project.budgetConfig), [project.budgetConfig]);
+  const currencyCtx = useMemo(() => {
+    const base = budgetCfg.baseCurrency;
+    const desired = budgetCfg.useAppCurrency && resolvedRegion
+      ? resolvedRegion.currency
+      : budgetCfg.displayCurrency;
+    const snap = getCachedExchangeRates(base);
+    const rateInfo = resolveConversionRate(base, desired, base, snap, budgetCfg.customRates);
+    const displayCurrency = rateInfo ? desired : base;
+    const exchangeRate = rateInfo ? rateInfo.rate : 1;
+    const locale = resolvedRegion && displayCurrency === resolvedRegion.currency
+      ? resolvedRegion.locale
+      : undefined;
+    return { displayCurrency, exchangeRate, locale, baseCurrency: base };
+  }, [budgetCfg, resolvedRegion]);
+
   const releaseChanges = useMemo(
     () => computeReleaseChanges(project, baseline),
     [project, baseline]
   );
 
   const reportMarkdown = useMemo(
-    () => generateMarkdownReport(project, options),
-    [project, options]
+    () => generateMarkdownReport(project, options, currencyCtx),
+    [project, options, currencyCtx]
   );
 
   const releaseNotesMarkdown = useMemo(
     () => generateGitHubReleaseNotes(project, rnOptions, releaseChanges, githubRepo),
     [project, rnOptions, releaseChanges, githubRepo]
+  );
+
+  const budgetSummary = useMemo(
+    () => computeBudgetSummaryAndAlerts(project.materials || [], project.expenses || [], project.budgetConfig),
+    [project.materials, project.expenses, project.budgetConfig]
   );
 
   if (!isOpen) return null;
@@ -110,11 +140,11 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
     setIsExporting(true);
     try {
       if (format === 'pdf') {
-        await downloadPdfReport(project, options);
+        await downloadPdfReport(project, options, currencyCtx);
       } else if (format === 'release-notes') {
         downloadReleaseNotesMarkdown(project, rnOptions, releaseChanges, githubRepo);
       } else {
-        downloadMarkdownReport(project, options);
+        downloadMarkdownReport(project, options, currencyCtx);
       }
     } catch (err: any) {
       setExportError(err?.message || 'Unable to generate export file.');
@@ -383,7 +413,10 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                     { key: 'includeGuide', label: 'Construction Guide' },
                     { key: 'includeComponents', label: 'Components & Flora' },
                     { key: 'includeMaterials', label: 'Materials & Budget' },
+                    { key: 'includeExpenses', label: 'Expenses Log' },
                     { key: 'includeMaintenance', label: 'Seasonal Tasks' },
+                    { key: 'includeRisks', label: 'Risks & Milestones' },
+                    { key: 'includePhotos', label: 'Photos & Receipts' },
                     { key: 'includeCitations', label: 'Research Citations' },
                   ].map((item) => (
                     <label
@@ -742,7 +775,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                   {options.includeMaterials && project.materials?.length > 0 && (
                     <div className="space-y-1.5">
                       <h3 className="font-bold text-xs border-b border-paper-300 dark:border-stone-800 pb-1 text-emerald-800 dark:text-emerald-400">
-                        3. Bill of Materials ({project.materials.length} items)
+                        3. Bill of Materials ({project.materials.length} items · {currencyCtx.displayCurrency})
                       </h3>
                       <div className="overflow-x-auto">
                         <table className="w-full text-left text-[11px] font-mono divide-y divide-paper-300 dark:divide-stone-800 tabular-nums">
@@ -760,12 +793,64 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                                 <td className="py-1">{m.item}</td>
                                 <td className="py-1 text-stone-600 dark:text-stone-400">{m.category}</td>
                                 <td className="py-1 text-stone-600 dark:text-stone-400">{m.quantity}</td>
-                                <td className="py-1 text-right text-amber-700 dark:text-amber-400 font-bold">${m.estimatedCost}</td>
+                                <td className="py-1 text-right text-amber-700 dark:text-amber-400 font-bold">
+                                  {formatMoney((m.estimatedCost || 0) * currencyCtx.exchangeRate, currencyCtx.displayCurrency, { locale: currencyCtx.locale })}
+                                </td>
                               </tr>
                             ))}
                           </tbody>
                         </table>
                       </div>
+                    </div>
+                  )}
+
+                  {options.includeExpenses && (project.expenses?.length || 0) > 0 && (
+                    <div className="space-y-1.5">
+                      <h3 className="font-bold text-xs border-b border-paper-300 dark:border-stone-800 pb-1 text-emerald-800 dark:text-emerald-400">
+                        Expenses Log ({project.expenses!.length} entries · {formatMoney(budgetSummary.totalActualBase * currencyCtx.exchangeRate, currencyCtx.displayCurrency, { locale: currencyCtx.locale })} spent)
+                      </h3>
+                      <div className="space-y-1 text-[11px] font-mono tabular-nums">
+                        {project.expenses!.slice(0, 4).map((e) => (
+                          <div key={e.id} className="flex items-center justify-between gap-2">
+                            <span className="truncate text-stone-700 dark:text-stone-300">{e.date} · {e.title}</span>
+                            <span className="font-bold text-stone-900 dark:text-stone-100 shrink-0">
+                              {formatMoney(expenseAmountInBase(e, currencyCtx.baseCurrency) * currencyCtx.exchangeRate, currencyCtx.displayCurrency, { locale: currencyCtx.locale })}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {options.includeRisks && (project.risks?.length || 0) > 0 && (
+                    <div className="space-y-1">
+                      <h3 className="font-bold text-xs border-b border-paper-300 dark:border-stone-800 pb-1 text-emerald-800 dark:text-emerald-400">
+                        Risks &amp; Issues ({project.risks!.length} logged)
+                      </h3>
+                      <div className="space-y-1 text-[11px]">
+                        {project.risks!.slice(0, 4).map((r) => (
+                          <div key={r.id} className="flex items-center gap-2 text-stone-700 dark:text-stone-300">
+                            <span className="font-mono text-[10px] uppercase font-bold text-amber-700 dark:text-amber-400">[{r.severity}]</span>
+                            <span className="truncate">{r.title}</span>
+                            <span className="text-[10px] text-stone-500 ml-auto shrink-0">{r.status}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {options.includePhotos && (
+                    ((project.workPhotos?.length || 0) + (project.expenses?.filter((e) => e.workPhotoUrl || e.receiptImageUrl).length || 0)) > 0
+                  ) && (
+                    <div className="space-y-1">
+                      <h3 className="font-bold text-xs border-b border-paper-300 dark:border-stone-800 pb-1 text-emerald-800 dark:text-emerald-400">
+                        Photos &amp; Receipts
+                      </h3>
+                      <p className="text-[11px] text-stone-600 dark:text-stone-400">
+                        {project.workPhotos?.length || 0} work photo{(project.workPhotos?.length || 0) === 1 ? '' : 's'},{' '}
+                        {project.expenses?.filter((e) => e.workPhotoUrl).length || 0} delivery photo{(project.expenses?.filter((e) => e.workPhotoUrl).length || 0) === 1 ? '' : 's'}, and{' '}
+                        {project.expenses?.filter((e) => e.receiptImageUrl).length || 0} receipt scan{(project.expenses?.filter((e) => e.receiptImageUrl).length || 0) === 1 ? '' : 's'} will be embedded in the PDF.
+                      </p>
                     </div>
                   )}
                 </div>

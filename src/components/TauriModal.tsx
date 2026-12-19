@@ -29,8 +29,7 @@ export const TauriModal: React.FC<TauriModalProps> = ({ isOpen, onClose }) => {
 
   const fileSnippets = {
     workflow: `# .github/workflows/release.yml
-# Multi-Platform Matrix Build following Semantic Versioning (https://semver.org/)
-name: Release & Multi-Platform Build (SemVer)
+name: Release & Package
 
 on:
   push:
@@ -38,42 +37,47 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+*'
   workflow_dispatch:
     inputs:
+      bump_type:
+        type: choice
+        options: ['exact', 'patch', 'minor', 'major']
+        default: 'exact'
       version:
-        description: 'SemVer release version (e.g. 1.0.0)'
         default: '0.1.0'
+      draft:
+        type: boolean
+        default: false
 
 jobs:
-  validate-semver:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Validate SemVer 2.0.0 (https://semver.org/)
-        run: |
-          # Validates against official SemVer 2.0.0 regex
-          # Extracts clean version and outputs tag name
+  prepare:
+    runs-on: ubuntu-24.04
+    # Validates SemVer 2.0.0 and computes version_tag / image_name / image_tag
 
-  build-tauri:
-    needs: validate-semver
+  build-desktop:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: 'windows-latest'
-            artifact: 'PlanTerra-Windows-x64 (.msi, .exe)'
-          - platform: 'macos-latest'
-            artifact: 'PlanTerra-macOS-Universal (.dmg, .app)'
-          - platform: 'ubuntu-22.04'
-            artifact: 'PlanTerra-Linux-x64 (.AppImage, .deb)'
+          - label: 'Windows x64'
+            platform: 'windows-latest'
+          - label: 'Linux x64'
+            platform: 'ubuntu-24.04' # NO_STRIP=true, .AppImage / .deb / .rpm
+          - label: 'macOS Universal'
+            platform: 'macos-latest' # --target universal-apple-darwin
     runs-on: \${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: tauri-apps/tauri-action@v0
+      - run: npm install --legacy-peer-deps
+      - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: \${{ needs.validate-semver.outputs.version_tag }}
-          releaseName: 'PlanTerra v\${{ needs.validate-semver.outputs.clean_version }}'`,
+          NO_STRIP: \${{ matrix.platform == 'ubuntu-24.04' && 'true' || '' }}
+
+  build-web:        # Builds planterra-web-vX.Y.Z.tar.gz
+  publish-container: # Pushes ghcr.io/<owner>/<repo>:<version> (non-draft)
+  publish-release:  # Single race-free job generating SHA256SUMS.txt + softprops/action-gh-release@v2`,
     main: `// src-tauri/src/main.rs
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -170,15 +174,19 @@ name = "planterra-desktop"
 version = "0.1.0"
 edition = "2021"
 
+[build-dependencies]
+tauri-build = { version = "2.0.0", features = [] }
+
 [dependencies]
 tauri = { version = "2.0.0", features = [] }
-rusqlite = { version = "0.31.0", features = ["bundled"] }
+tauri-plugin-fs = "2.0.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+rusqlite = { version = "0.31.0", features = ["bundled"] }
 tokio = { version = "1.38", features = ["full"] }
-reqwest = { version = "0.12", features = ["json"] }
 dirs = "5.0"
-rig-core = "0.47"`
+anyhow = "1.0"
+rig-core = { version = "0.47", features = ["reqwest"] }`
   };
 
   const handleCopyCode = () => {
@@ -224,7 +232,7 @@ rig-core = "0.47"`
             <div className="flex items-center justify-between mb-2">
               <span className="font-bold text-stone-900 dark:text-stone-200 flex items-center gap-1.5">
                 <Layers className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-400" />
-                Compiled Platform Deliverables (3 Files)
+                Release &amp; Package Deliverables (Desktop, Web, GHCR)
               </span>
               <a
                 href="https://semver.org/"
@@ -254,20 +262,20 @@ rig-core = "0.47"`
                   <span className="text-stone-600 dark:text-stone-400 text-[10px] uppercase font-mono">2. Linux Target</span>
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950 text-cyan-800 dark:text-cyan-300 border border-cyan-200 dark:border-transparent font-mono">x86_64</span>
                 </div>
-                <span className="font-bold text-stone-900 dark:text-stone-200 block text-xs">PlanTerra (.AppImage &amp; .deb)</span>
+                <span className="font-bold text-stone-900 dark:text-stone-200 block text-xs">PlanTerra (.AppImage, .deb &amp; .rpm)</span>
                 <p className="text-[11px] text-stone-600 dark:text-stone-400 mt-1">
-                  Compiled on <code className="text-stone-800 dark:text-stone-300">ubuntu-22.04</code> with WebKit2GTK and AppIndicator.
+                  Compiled on <code className="text-stone-800 dark:text-stone-300">ubuntu-24.04</code> with WebKit2GTK 4.1, Ayatana AppIndicator &amp; <code className="text-stone-800 dark:text-stone-300">NO_STRIP=true</code>.
                 </p>
               </div>
 
               <div className="p-3.5 bg-paper-100/80 dark:bg-stone-850 rounded-xl border border-paper-300 dark:border-stone-800 hover:border-cyan-500/50 transition-colors">
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-stone-600 dark:text-stone-400 text-[10px] uppercase font-mono">3. macOS Target</span>
+                  <span className="text-stone-600 dark:text-stone-400 text-[10px] uppercase font-mono">3. macOS &amp; Web</span>
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950 text-cyan-800 dark:text-cyan-300 border border-cyan-200 dark:border-transparent font-mono">Universal</span>
                 </div>
-                <span className="font-bold text-stone-900 dark:text-stone-200 block text-xs">PlanTerra (.dmg &amp; .app)</span>
+                <span className="font-bold text-stone-900 dark:text-stone-200 block text-xs">.dmg, .app.tar.gz &amp; Web/GHCR</span>
                 <p className="text-[11px] text-stone-600 dark:text-stone-400 mt-1">
-                  Compiled on <code className="text-stone-800 dark:text-stone-300">macos-latest</code> for Apple Silicon &amp; Intel.
+                  Built on <code className="text-stone-800 dark:text-stone-300">macos-latest</code> plus <code className="text-stone-800 dark:text-stone-300">planterra-web.tar.gz</code> &amp; GHCR container.
                 </p>
               </div>
             </div>

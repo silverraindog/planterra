@@ -9,6 +9,9 @@ import { TauriModal } from './components/TauriModal';
 import { RigModal } from './components/RigModal';
 import { ExportReportModal } from './components/ExportReportModal';
 import { SettingsModal } from './components/SettingsModal';
+import { SQLiteModal } from './components/SQLiteModal';
+import { PortfolioOverviewModal } from './components/PortfolioOverviewModal';
+import { ConfirmDialog, ConfirmDialogOptions, ToastContainer, ToastItem, ToastTone } from './components/FeedbackUI';
 import {
   initSQLite,
   getAllProjectsFromSQLite,
@@ -120,9 +123,45 @@ export default function App() {
   const [isRigModalOpen, setIsRigModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  const [isSQLModalOpen, setIsSQLModalOpen] = useState(false);
+  const [isPortfolioModalOpen, setIsPortfolioModalOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'region' | 'github'>('region');
   const [githubRepo, setGithubRepo] = useState<string>(() => loadGitHubRepo());
   const [footerBadgeFailed, setFooterBadgeFailed] = useState(false);
+
+  // In-app Toast notifications & accessible Confirm Dialog
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [confirmState, setConfirmState] = useState<{
+    options: ConfirmDialogOptions;
+    resolve: (result: boolean) => void;
+  } | null>(null);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const notify = useCallback((message: string, tone: ToastTone = 'info', title?: string, durationMs = 4500) => {
+    const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, message, tone, title, durationMs }]);
+    if (durationMs > 0) {
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, durationMs);
+    }
+  }, []);
+
+  const confirmAction = useCallback((options: ConfirmDialogOptions): Promise<boolean> => {
+    return new Promise((resolve) => {
+      setConfirmState({ options, resolve });
+    });
+  }, []);
+
+  const resolveConfirm = useCallback((result: boolean) => {
+    setConfirmState((prev) => {
+      if (prev) prev.resolve(result);
+      return null;
+    });
+  }, []);
 
   const handleUpdateGitHubRepo = useCallback((nextRepo: string) => {
     const saved = saveGitHubRepo(nextRepo);
@@ -197,8 +236,9 @@ export default function App() {
       setProjects(prev => [generated, ...prev]);
       setActiveProjectId(generated.id);
       setIsNewProjectOpen(false);
+      notify(`Created "${generated.name}" and saved to SQLite.`, 'success', 'Project Created');
     } catch (err: any) {
-      alert(`Project generation failed: ${err.message}`);
+      notify(`Project generation failed: ${err.message}`, 'error', 'Generation Failed', 7000);
     } finally {
       setIsGenerating(false);
     }
@@ -300,22 +340,32 @@ export default function App() {
       setIsDriveModalOpen(true);
       return;
     }
-    const confirmed = window.confirm(
-      'Sync local SQLite database to Google Drive? This will update the backup in your "PlanTerra Projects" folder.'
-    );
+    const confirmed = await confirmAction({
+      title: 'Sync Database to Google Drive?',
+      message: 'This will update the SQLite backup stored in your "PlanTerra Projects" Google Drive folder.',
+      confirmLabel: 'Sync Now',
+      cancelLabel: 'Cancel',
+    });
     if (!confirmed) return;
 
     setIsSyncingDrive(true);
     try {
       const res = await uploadSQLiteToGoogleDrive();
       setDriveSyncSuccess(`Successfully synced database "${res.name}" to Google Drive at ${new Date().toLocaleTimeString()}!`);
+      notify(`Synced "${res.name}" to Google Drive.`, 'success', 'Drive Sync Complete');
       setTimeout(() => setDriveSyncSuccess(null), 6000);
     } catch (err: any) {
-      alert(`Google Drive sync error: ${err.message}`);
+      notify(`Google Drive sync error: ${err.message}`, 'error', 'Drive Sync Failed', 7000);
     } finally {
       setIsSyncingDrive(false);
     }
   };
+
+  const handleReloadDatabaseProjects = useCallback(async () => {
+    const saved = await getAllProjectsFromSQLite();
+    setProjects(saved);
+    setActiveProjectId(saved.length > 0 ? saved[0].id : null);
+  }, []);
 
   if (isLoading) {
     return (
@@ -337,11 +387,12 @@ export default function App() {
         activeProject={activeProject}
         onSelectProject={(id) => setActiveProjectId(id)}
         onOpenNewProjectModal={() => setIsNewProjectOpen(true)}
-        onOpenSQLModal={() => {}}
+        onOpenSQLModal={() => setIsSQLModalOpen(true)}
         onOpenMCPModal={() => setIsMCPModalOpen(true)}
         onOpenRigModal={() => setIsRigModalOpen(true)}
         onOpenTauriModal={() => setIsTauriModalOpen(true)}
         onOpenDriveModal={() => setIsDriveModalOpen(true)}
+        onOpenPortfolioModal={() => setIsPortfolioModalOpen(true)}
         user={user}
         isLoggingIn={isLoggingIn}
         onSignIn={handleSignIn}
@@ -367,6 +418,8 @@ export default function App() {
             onOpenRigModal={() => setIsRigModalOpen(true)}
             onOpenExportModal={() => setIsExportModalOpen(true)}
             onOpenSettingsModal={() => openSettingsTo('region')}
+            onNotify={notify}
+            onConfirm={confirmAction}
           />
         ) : (
           <div className="max-w-xl mx-auto my-20 p-8 text-center bg-paper-50 dark:bg-stone-850/80 rounded-2xl border border-paper-300 dark:border-stone-800 shadow-sm dark:shadow-none space-y-4">
@@ -543,10 +596,30 @@ export default function App() {
           isOpen={isExportModalOpen}
           onClose={() => setIsExportModalOpen(false)}
           project={activeProject}
+          resolvedRegion={resolvedRegion}
           githubRepo={githubRepo}
           onOpenGitHubSettings={() => openSettingsTo('github')}
         />
       )}
+
+      <SQLiteModal
+        isOpen={isSQLModalOpen}
+        onClose={() => setIsSQLModalOpen(false)}
+        activeProjectName={activeProject?.name}
+        onNotify={notify}
+        onConfirm={confirmAction}
+        onDatabaseImported={handleReloadDatabaseProjects}
+      />
+
+      <PortfolioOverviewModal
+        isOpen={isPortfolioModalOpen}
+        onClose={() => setIsPortfolioModalOpen(false)}
+        projects={projects}
+        activeProjectId={activeProjectId}
+        resolvedRegion={resolvedRegion}
+        onSelectProject={(id) => setActiveProjectId(id)}
+        onOpenNewProjectModal={() => setIsNewProjectOpen(true)}
+      />
 
       <SettingsModal
         isOpen={isSettingsModalOpen}
@@ -567,6 +640,19 @@ export default function App() {
         githubRepo={githubRepo}
         onUpdateGitHubRepo={handleUpdateGitHubRepo}
         initialSection={settingsSection}
+      />
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+
+      <ConfirmDialog
+        isOpen={Boolean(confirmState)}
+        title={confirmState?.options.title || ''}
+        message={confirmState?.options.message || ''}
+        confirmLabel={confirmState?.options.confirmLabel}
+        cancelLabel={confirmState?.options.cancelLabel}
+        tone={confirmState?.options.tone}
+        onConfirm={() => resolveConfirm(true)}
+        onCancel={() => resolveConfirm(false)}
       />
     </div>
   );
@@ -773,10 +859,60 @@ The structural skeleton utilizes 6x6 Douglas Fir posts secured to concrete pier 
     ]
   };
   const todayIso = toLocalIsoDate(new Date());
+  const nowIso = new Date().toISOString();
+  const timeline = createDefaultTimeline(seed, { leadOffsetDays: -14 });
+  const phase3Id = timeline.items.find((i) => i.id === 'gi-phase-3')?.id || timeline.items[0]?.id;
+  const batteryMsId = timeline.items.find((i) => i.id === 'gi-ms-c-3')?.id || timeline.items[0]?.id;
+  const phase4Id = timeline.items.find((i) => i.id === 'gi-phase-4')?.id || timeline.items[0]?.id;
+
   return {
     ...seed,
-    timeline: createDefaultTimeline(seed, { leadOffsetDays: -14 }),
+    timeline,
     budgetConfig: createDefaultBudgetConfig(),
+    risks: [
+      {
+        id: 'risk-1',
+        title: '48V LiFePO4 battery bank shipment lead time',
+        description: 'Backordered rack modules could slip commissioning window by 1–2 weeks if not ordered ahead of roof close-in.',
+        severity: 'High',
+        status: 'Open',
+        category: 'Supply Chain',
+        mitigation: 'Confirm stock with alternate regional distributor and reserve backup freight slot.',
+        owner: 'Procurement',
+        dueDate: addDaysIso(todayIso, 14),
+        linkedMilestoneId: batteryMsId,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'risk-2',
+        title: 'High wind / wet weather during standing-seam roof install',
+        description: 'Slippery 26-gauge metal panels increase fall hazard and delay solar rail layout.',
+        severity: 'Medium',
+        status: 'Mitigating',
+        category: 'Weather',
+        mitigation: 'Monitor 7-day construction weather brief and schedule lift work on calm, dry mornings.',
+        owner: 'Site Lead',
+        dueDate: addDaysIso(todayIso, 21),
+        linkedMilestoneId: phase3Id,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'risk-3',
+        title: 'MPPT DC disconnect labeling & torque verification',
+        description: 'Code compliance check requires labeled rapid-shutoff access and calibrated busbar torque before live power.',
+        severity: 'Critical',
+        status: 'Open',
+        category: 'Safety',
+        mitigation: 'Complete two-person pre-energization checklist and document torque marks with work photos.',
+        owner: 'Electrical',
+        dueDate: addDaysIso(todayIso, 30),
+        linkedMilestoneId: phase4Id,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ],
     expenses: [
       {
         id: 'exp-1',

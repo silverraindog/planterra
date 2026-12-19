@@ -25,6 +25,8 @@ import { WeatherForecastWidget } from './WeatherForecastWidget';
 import { ProjectGanttChart } from './ProjectGanttChart';
 import { BudgetExpenseTracker } from './BudgetExpenseTracker';
 import { WorkPhotosGallery } from './WorkPhotosGallery';
+import { RisksMilestonesPanel } from './RisksMilestonesPanel';
+import { ConfirmDialogOptions, ToastTone } from './FeedbackUI';
 import {
   fetchExchangeRates,
   formatMoney,
@@ -67,7 +69,11 @@ import {
   LayoutGrid,
   Grid2x2,
   GanttChartSquare,
-  Wallet
+  Wallet,
+  ShieldAlert,
+  Edit3,
+  X,
+  Flag
 } from 'lucide-react';
 import { executeRawQuery, exportDatabaseBinary, importDatabaseBinary } from '../services/sqliteService';
 import { callMCPMethod } from '../services/geminiService';
@@ -82,6 +88,8 @@ interface ProjectTabsProps {
   onOpenRigModal?: () => void;
   onOpenExportModal?: () => void;
   onOpenSettingsModal?: () => void;
+  onNotify?: (message: string, tone?: ToastTone, title?: string) => void;
+  onConfirm?: (options: ConfirmDialogOptions) => Promise<boolean>;
 }
 
 export const ProjectTabs: React.FC<ProjectTabsProps> = ({
@@ -94,9 +102,81 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   onOpenRigModal,
   onOpenExportModal,
   onOpenSettingsModal,
+  onNotify,
+  onConfirm,
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
   const [weatherForecast, setWeatherForecast] = useState<WeatherForecast | null>(null);
+  const [showEditProjectModal, setShowEditProjectModal] = useState(false);
+  const [editProjectForm, setEditProjectForm] = useState({
+    name: project.name,
+    category: project.category,
+    description: project.description,
+    location: project.location,
+    timezone: project.timezone,
+    hemisphere: project.hemisphere,
+    dimensions: project.dimensions,
+    hardinessZoneOrClimate: project.hardinessZoneOrClimate || '',
+    environmentConditions: project.environmentConditions,
+    primaryMedium: project.primaryMedium,
+    isSeasonal: project.isSeasonal,
+    summary: project.summary,
+  });
+
+  useEffect(() => {
+    setEditProjectForm({
+      name: project.name,
+      category: project.category,
+      description: project.description,
+      location: project.location,
+      timezone: project.timezone,
+      hemisphere: project.hemisphere,
+      dimensions: project.dimensions,
+      hardinessZoneOrClimate: project.hardinessZoneOrClimate || '',
+      environmentConditions: project.environmentConditions,
+      primaryMedium: project.primaryMedium,
+      isSeasonal: project.isSeasonal,
+      summary: project.summary,
+    });
+  }, [project]);
+
+  const notify = useCallback(
+    (message: string, tone: ToastTone = 'info', title?: string) => {
+      if (onNotify) onNotify(message, tone, title);
+    },
+    [onNotify]
+  );
+
+  const confirmAction = useCallback(
+    async (options: ConfirmDialogOptions): Promise<boolean> => {
+      if (onConfirm) return onConfirm(options);
+      return true;
+    },
+    [onConfirm]
+  );
+
+  const handleSaveProjectDetails = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editProjectForm.name.trim()) return;
+    onUpdateProject({
+      ...project,
+      name: editProjectForm.name.trim(),
+      category: editProjectForm.category.trim() || project.category,
+      description: editProjectForm.description.trim(),
+      location: editProjectForm.location.trim(),
+      timezone: editProjectForm.timezone.trim() || project.timezone,
+      hemisphere: editProjectForm.hemisphere,
+      dimensions: editProjectForm.dimensions.trim(),
+      hardinessZoneOrClimate: editProjectForm.hardinessZoneOrClimate.trim() || undefined,
+      environmentConditions: editProjectForm.environmentConditions.trim(),
+      primaryMedium: editProjectForm.primaryMedium.trim(),
+      isSeasonal: editProjectForm.isSeasonal,
+      summary: editProjectForm.summary.trim(),
+      updatedAt: new Date().toISOString(),
+    });
+    setShowEditProjectModal(false);
+    notify(`Saved updates to "${editProjectForm.name.trim()}".`, 'success', 'Project Updated');
+  };
 
   const budgetConfig = useMemo(() => normalizeBudgetConfig(project.budgetConfig), [project.budgetConfig]);
   const [exchangeRates, setExchangeRates] = useState<ExchangeRateSnapshot | null>(() =>
@@ -568,22 +648,23 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
       a.click();
       URL.revokeObjectURL(url);
     } catch (err: any) {
-      alert(`Export error: ${err.message}`);
+      notify(`Export error: ${err.message}`, 'error', 'SQLite Export Failed');
     }
   };
 
   const handleImportSQLiteFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async () => {
       try {
         const buffer = reader.result as ArrayBuffer;
         await importDatabaseBinary(new Uint8Array(buffer));
-        alert('SQLite database imported successfully! Reloading...');
-        window.location.reload();
+        notify('SQLite database imported successfully. Reloading workspace...', 'success', 'Import Complete');
+        setTimeout(() => window.location.reload(), 650);
       } catch (err: any) {
-        alert(`Import failed: ${err.message}`);
+        notify(`Import failed: ${err.message}`, 'error', 'SQLite Import Failed');
       }
     };
     reader.readAsArrayBuffer(file);
@@ -707,6 +788,19 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   const urgentBudgetAlertCount = budgetSummary.activeAlerts.filter(
     (a) => a.severity === 'critical' || a.severity === 'warning'
   ).length;
+  const componentsReadyCount = componentsList.filter((c) => c.isReadyOrInstalled).length;
+  const openRisksCount = (project.risks || []).filter((r) => r.status !== 'Resolved').length;
+  const highCriticalRisksCount = (project.risks || []).filter(
+    (r) => r.status !== 'Resolved' && (r.severity === 'High' || r.severity === 'Critical')
+  ).length;
+  const upcomingMilestone = useMemo(() => {
+    const items = project.timeline?.items || [];
+    const incomplete = items
+      .filter((item) => item.progress < 100)
+      .slice()
+      .sort((a, b) => a.endDate.localeCompare(b.endDate));
+    return incomplete[0] || items[0] || null;
+  }, [project.timeline]);
 
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -743,6 +837,15 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
 
           <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
             <button
+              type="button"
+              onClick={() => setShowEditProjectModal(true)}
+              className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-750 text-stone-800 dark:text-stone-200 border border-paper-300 dark:border-stone-700 rounded-xl text-xs font-medium transition-colors"
+              title="Edit project details and metadata"
+            >
+              <Edit3 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span>Edit Details</span>
+            </button>
+            <button
               onClick={onOpenExportModal}
               className="flex items-center gap-1.5 px-3 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-600/20 dark:shadow-emerald-950/40 transition-all hover:scale-[1.02] active:scale-[0.98]"
               title="Export Report to Markdown or PDF"
@@ -758,8 +861,16 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
               <span>Drive Sync</span>
             </button>
             <button
-              onClick={() => {
-                if (window.confirm(`Are you sure you want to delete "${project.name}"? This removes it from the SQLite database.`)) {
+              type="button"
+              onClick={async () => {
+                const confirmed = await confirmAction({
+                  title: 'Delete Project?',
+                  message: `Are you sure you want to delete "${project.name}"? This removes it and all associated items from your SQLite database.`,
+                  confirmLabel: 'Delete Project',
+                  cancelLabel: 'Cancel',
+                  tone: 'danger',
+                });
+                if (confirmed) {
                   onDeleteProject(project.id);
                 }
               }}
@@ -861,6 +972,13 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           { id: 'gantt', label: 'Gantt Chart', icon: GanttChartSquare, count: ganttItemCount > 0 ? `${ganttItemCount}` : undefined },
           { id: 'schedule', label: 'Seasonal Schedule', icon: Calendar, count: `${componentsList.length}` },
           { id: 'maintenance', label: 'Maintenance Tasks', icon: CheckSquare, count: `${tasksPercent}%` },
+          {
+            id: 'risks',
+            label: 'Risks & Milestones',
+            icon: ShieldAlert,
+            count: openRisksCount > 0 ? `${openRisksCount}` : undefined,
+            alertTone: highCriticalRisksCount > 0,
+          },
           { id: 'guide', label: 'Implementation Guide', icon: Wrench },
           { id: 'sqlite', label: 'SQLite Console', icon: Database },
           { id: 'mcp', label: 'MCP Inspector', icon: Terminal },
@@ -900,6 +1018,115 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
       {/* TAB 1: OVERVIEW & CITATIONS */}
       {activeTab === 'overview' && (
         <div className="space-y-6">
+          {/* Quick Stats KPI Dashboard */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <button
+              type="button"
+              onClick={() => setActiveTab('tables')}
+              className="p-3.5 rounded-2xl bg-paper-50 dark:bg-stone-850/90 border border-paper-300 dark:border-stone-800 hover:border-emerald-500/60 text-left transition-all shadow-xs"
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-500 dark:text-stone-400 flex items-center gap-1">
+                <Layers className="w-3 h-3 text-teal-600 dark:text-teal-400" />
+                Components
+              </span>
+              <span className="block mt-1 text-lg font-extrabold font-mono tabular-nums text-stone-900 dark:text-stone-100">
+                {componentsReadyCount}/{componentsList.length}
+              </span>
+              <span className="text-[10px] text-stone-500 dark:text-stone-400">Ready / Installed</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('tables')}
+              className="p-3.5 rounded-2xl bg-paper-50 dark:bg-stone-850/90 border border-paper-300 dark:border-stone-800 hover:border-emerald-500/60 text-left transition-all shadow-xs"
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-500 dark:text-stone-400 flex items-center gap-1">
+                <CheckCircle2 className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                Materials
+              </span>
+              <span className="block mt-1 text-lg font-extrabold font-mono tabular-nums text-stone-900 dark:text-stone-100">
+                {percentPurchasedCount}%
+              </span>
+              <span className="text-[10px] text-stone-500 dark:text-stone-400">{purchasedMaterialCount}/{totalMaterialCount} acquired</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('maintenance')}
+              className="p-3.5 rounded-2xl bg-paper-50 dark:bg-stone-850/90 border border-paper-300 dark:border-stone-800 hover:border-emerald-500/60 text-left transition-all shadow-xs"
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-500 dark:text-stone-400 flex items-center gap-1">
+                <CheckSquare className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                Tasks Done
+              </span>
+              <span className="block mt-1 text-lg font-extrabold font-mono tabular-nums text-stone-900 dark:text-stone-100">
+                {tasksPercent}%
+              </span>
+              <span className="text-[10px] text-stone-500 dark:text-stone-400">{completedTasks}/{totalTasks} complete</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('budget')}
+              className="p-3.5 rounded-2xl bg-paper-50 dark:bg-stone-850/90 border border-paper-300 dark:border-stone-800 hover:border-emerald-500/60 text-left transition-all shadow-xs"
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-500 dark:text-stone-400 flex items-center gap-1">
+                <Wallet className={`w-3 h-3 ${urgentBudgetAlertCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`} />
+                Budget Used
+              </span>
+              <span className={`block mt-1 text-lg font-extrabold font-mono tabular-nums ${budgetSummary.spentPct > 100 ? 'text-rose-700 dark:text-rose-400' : 'text-stone-900 dark:text-stone-100'}`}>
+                {Math.round(hasRecordedExpenses ? budgetSummary.spentPct : percentPurchasedCost)}%
+              </span>
+              <span className="text-[10px] text-stone-500 dark:text-stone-400 truncate block">
+                {formatMoney(
+                  (hasRecordedExpenses ? budgetSummary.totalActualBase : purchasedCost) * effectiveDisplayRate,
+                  effectiveDisplayCurrency,
+                  { compact: true, locale: effectiveDisplayLocale }
+                )}{' '}
+                of{' '}
+                {formatMoney(
+                  (hasRecordedExpenses ? budgetSummary.effectiveBudgetBase : totalCost) * effectiveDisplayRate,
+                  effectiveDisplayCurrency,
+                  { compact: true, locale: effectiveDisplayLocale }
+                )}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('risks')}
+              className="p-3.5 rounded-2xl bg-paper-50 dark:bg-stone-850/90 border border-paper-300 dark:border-stone-800 hover:border-amber-500/60 text-left transition-all shadow-xs"
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-500 dark:text-stone-400 flex items-center gap-1">
+                <ShieldAlert className={`w-3 h-3 ${highCriticalRisksCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'}`} />
+                Open Risks
+              </span>
+              <span className="block mt-1 text-lg font-extrabold font-mono tabular-nums text-stone-900 dark:text-stone-100">
+                {openRisksCount}
+              </span>
+              <span className="text-[10px] text-stone-500 dark:text-stone-400">
+                {highCriticalRisksCount > 0 ? `${highCriticalRisksCount} high/critical` : 'All manageable'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('gantt')}
+              className="p-3.5 rounded-2xl bg-paper-50 dark:bg-stone-850/90 border border-paper-300 dark:border-stone-800 hover:border-sky-500/60 text-left transition-all shadow-xs"
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-500 dark:text-stone-400 flex items-center gap-1">
+                <Flag className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                Next Milestone
+              </span>
+              <span className="block mt-1 text-xs font-bold text-stone-900 dark:text-stone-100 truncate">
+                {upcomingMilestone ? upcomingMilestone.title : 'Unscheduled'}
+              </span>
+              <span className="text-[10px] font-mono text-stone-500 dark:text-stone-400">
+                {upcomingMilestone ? `${upcomingMilestone.endDate} · ${upcomingMilestone.progress}%` : 'Open Gantt'}
+              </span>
+            </button>
+          </div>
+
           <WeatherForecastWidget
             project={project}
             forecast={weatherForecast}
@@ -2361,6 +2588,192 @@ let agent = AgentBuilder::new(model)
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* TAB: RISKS & LINKED MILESTONES */}
+      {activeTab === 'risks' && (
+        <RisksMilestonesPanel
+          project={project}
+          onUpdateProject={onUpdateProject}
+          onNotify={notify}
+          onConfirm={confirmAction}
+          onOpenGanttTab={() => setActiveTab('gantt')}
+        />
+      )}
+
+      {/* EDIT PROJECT DETAILS MODAL */}
+      {showEditProjectModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/50 dark:bg-black/75 backdrop-blur-xs overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowEditProjectModal(false);
+          }}
+        >
+          <form
+            onSubmit={handleSaveProjectDetails}
+            className="w-full max-w-2xl bg-paper-50 dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-2xl shadow-2xl overflow-hidden text-stone-900 dark:text-stone-100 my-6"
+          >
+            <div className="px-6 py-4 border-b border-paper-300 dark:border-stone-800 flex items-center justify-between bg-paper-100/80 dark:bg-stone-850/60">
+              <div className="flex items-center gap-2">
+                <Edit3 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                <h3 className="text-sm font-bold">Edit Project Details</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEditProjectModal(false)}
+                className="p-1 text-stone-500 hover:text-stone-900 dark:hover:text-stone-200 rounded-lg hover:bg-paper-200 dark:hover:bg-stone-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-3.5 max-h-[70vh] overflow-y-auto text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Project Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editProjectForm.name}
+                    onChange={(e) => setEditProjectForm((p) => ({ ...p, name: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Category / Domain</label>
+                  <input
+                    type="text"
+                    value={editProjectForm.category}
+                    onChange={(e) => setEditProjectForm((p) => ({ ...p, category: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Short Description</label>
+                <textarea
+                  rows={2}
+                  value={editProjectForm.description}
+                  onChange={(e) => setEditProjectForm((p) => ({ ...p, description: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700 resize-y"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Location</label>
+                  <input
+                    type="text"
+                    value={editProjectForm.location}
+                    onChange={(e) => setEditProjectForm((p) => ({ ...p, location: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Timezone</label>
+                  <input
+                    type="text"
+                    value={editProjectForm.timezone}
+                    onChange={(e) => setEditProjectForm((p) => ({ ...p, timezone: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Hemisphere</label>
+                  <select
+                    value={editProjectForm.hemisphere}
+                    onChange={(e) => setEditProjectForm((p) => ({ ...p, hemisphere: e.target.value as 'Northern' | 'Southern' }))}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700"
+                  >
+                    <option value="Northern">Northern</option>
+                    <option value="Southern">Southern</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Dimensions / Scale</label>
+                  <input
+                    type="text"
+                    value={editProjectForm.dimensions}
+                    onChange={(e) => setEditProjectForm((p) => ({ ...p, dimensions: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Climate / Hardiness Zone</label>
+                  <input
+                    type="text"
+                    value={editProjectForm.hardinessZoneOrClimate}
+                    onChange={(e) => setEditProjectForm((p) => ({ ...p, hardinessZoneOrClimate: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Environment / Conditions</label>
+                  <input
+                    type="text"
+                    value={editProjectForm.environmentConditions}
+                    onChange={(e) => setEditProjectForm((p) => ({ ...p, environmentConditions: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Primary Medium</label>
+                  <input
+                    type="text"
+                    value={editProjectForm.primaryMedium}
+                    onChange={(e) => setEditProjectForm((p) => ({ ...p, primaryMedium: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700"
+                  />
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer text-stone-700 dark:text-stone-300">
+                <input
+                  type="checkbox"
+                  checked={editProjectForm.isSeasonal}
+                  onChange={(e) => setEditProjectForm((p) => ({ ...p, isSeasonal: e.target.checked }))}
+                  className="rounded border-stone-400 accent-emerald-600"
+                />
+                <span>Project has seasonal weather dependencies</span>
+              </label>
+
+              <div>
+                <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Executive Blueprint Summary</label>
+                <textarea
+                  rows={4}
+                  value={editProjectForm.summary}
+                  onChange={(e) => setEditProjectForm((p) => ({ ...p, summary: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700 resize-y leading-relaxed"
+                />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-paper-300 dark:border-stone-800 bg-paper-100/70 dark:bg-stone-850/50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowEditProjectModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-medium text-stone-700 dark:text-stone-300 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 hover:bg-paper-200/70 dark:hover:bg-stone-750"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition-colors"
+              >
+                Save Project Details
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

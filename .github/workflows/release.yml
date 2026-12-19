@@ -235,19 +235,93 @@ jobs:
           node <<'EOF'
           const fs = require('fs');
           const path = require('path');
+          const { execFileSync } = require('child_process');
 
           const outDir = path.resolve('staged-artifacts');
           fs.mkdirSync(outDir, { recursive: true });
 
-          const rawPaths = JSON.parse(process.env.ARTIFACT_PATHS || '[]');
           const version = process.env.VERSION || '0.0.0';
-          let count = 0;
+          const INSTALLER_EXTS = ['.msi', '.exe', '.dmg', '.appimage', '.deb', '.rpm', '.tar.gz', '.zip'];
+          const candidates = new Set();
 
-          for (const raw of rawPaths) {
-            // tauri-action archives macOS .app bundles after exporting artifactPaths
-            const src = raw.endsWith('.app') && fs.existsSync(`${raw}.tar.gz`)
-              ? `${raw}.tar.gz`
-              : raw;
+          // 1. Collect paths reported by tauri-action (safely parsed)
+          if (process.env.ARTIFACT_PATHS) {
+            try {
+              const parsed = JSON.parse(process.env.ARTIFACT_PATHS);
+              if (Array.isArray(parsed)) {
+                for (const p of parsed) {
+                  if (typeof p === 'string' && p.trim()) {
+                    candidates.add(p.trim());
+                  }
+                }
+              }
+            } catch (err) {
+              console.warn(`::warning::Could not parse artifactPaths output (${err.message}). Falling back to bundle directory scan.`);
+            }
+          } else {
+            console.warn('::warning::tauri-action returned empty artifactPaths. Falling back to bundle directory scan.');
+          }
+
+          // 2. Always scan src-tauri/target/**/release/bundle as a fallback
+          function walkBundleDir(dir, results) {
+            if (!fs.existsSync(dir)) return;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                if (entry.name.endsWith('.app')) {
+                  results.push(full);
+                } else {
+                  walkBundleDir(full, results);
+                }
+              } else if (entry.isFile()) {
+                const lower = entry.name.toLowerCase();
+                if (INSTALLER_EXTS.some((ext) => lower.endsWith(ext))) {
+                  results.push(full);
+                }
+              }
+            }
+          }
+
+          const targetDir = path.resolve('src-tauri', 'target');
+          const foundBundlePaths = [];
+          if (fs.existsSync(targetDir)) {
+            const directBundle = path.join(targetDir, 'release', 'bundle');
+            walkBundleDir(directBundle, foundBundlePaths);
+            for (const entry of fs.readdirSync(targetDir, { withFileTypes: true })) {
+              if (!entry.isDirectory() || entry.name === 'release' || entry.name === 'debug') continue;
+              walkBundleDir(path.join(targetDir, entry.name, 'release', 'bundle'), foundBundlePaths);
+            }
+          }
+
+          console.log(`Bundle scan discovered ${foundBundlePaths.length} file/bundle entries:`);
+          for (const p of foundBundlePaths) {
+            console.log(`  - ${p}`);
+            candidates.add(p);
+          }
+
+          let count = 0;
+          const copiedNames = new Set();
+          for (const raw of candidates) {
+            let src = raw;
+            if (src.endsWith('.app')) {
+              const existingArchive = `${src}.tar.gz`;
+              if (fs.existsSync(existingArchive) && fs.statSync(existingArchive).isFile()) {
+                src = existingArchive;
+              } else if (fs.existsSync(src) && fs.statSync(src).isDirectory()) {
+                const archivePath = path.join(outDir, `PlanTerra_${version}_universal.app.tar.gz`);
+                try {
+                  execFileSync('tar', ['-czf', archivePath, '-C', path.dirname(src), path.basename(src)], { stdio: 'inherit' });
+                  console.log(`Archived macOS .app -> ${path.basename(archivePath)}`);
+                  copiedNames.add(path.basename(archivePath));
+                  count += 1;
+                } catch (err) {
+                  console.warn(`::warning::Could not tar ${src}: ${err.message}`);
+                }
+                continue;
+              } else {
+                continue;
+              }
+            }
 
             if (!fs.existsSync(src) || !fs.statSync(src).isFile()) continue;
 
@@ -255,14 +329,17 @@ jobs:
             if (name === 'PlanTerra.app.tar.gz') {
               name = `PlanTerra_${version}_universal.app.tar.gz`;
             }
+            if (copiedNames.has(name)) continue;
 
             fs.copyFileSync(src, path.join(outDir, name));
-            console.log(`Staged: ${name}`);
+            const sizeMb = (fs.statSync(path.join(outDir, name)).size / (1024 * 1024)).toFixed(2);
+            console.log(`Staged: ${name} (${sizeMb} MB)`);
+            copiedNames.add(name);
             count += 1;
           }
 
           if (count === 0) {
-            console.error('::error::No Tauri installer files were produced.');
+            console.error('::error::No Tauri installer files were found in artifactPaths or src-tauri/target/**/release/bundle.');
             process.exit(1);
           }
           EOF
@@ -273,6 +350,7 @@ jobs:
           name: ${{ matrix.artifact_name }}
           path: staged-artifacts/*
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
 
   # ---------------------------------------------------------------------------
@@ -322,6 +400,7 @@ jobs:
           name: planterra-web
           path: staged-web/*.tar.gz
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
 
   # ---------------------------------------------------------------------------
@@ -384,6 +463,7 @@ jobs:
   # ---------------------------------------------------------------------------
   publish-release:
     name: Publish GitHub Release
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     needs:
       - prepare
       - build-desktop
@@ -393,27 +473,29 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download All Build Artifacts
+      - name: Download All Built Artifacts
         uses: actions/download-artifact@v4
         with:
           path: downloaded-artifacts
 
       - name: Flatten Assets & Generate SHA256 Checksums
         run: |
-          mkdir -p release-assets
+          mkdir -p downloaded-artifacts release-assets
+          rm -f release-assets/SHA256SUMS.txt
           find downloaded-artifacts -type f -exec cp -v {} release-assets/ \;
           if [ -z "$(ls -A release-assets)" ]; then
-            echo "::error::No release assets were downloaded."
+            echo "::error::No release assets were uploaded by any build job."
             exit 1
           fi
-          (cd release-assets && sha256sum * | sort -k2 > SHA256SUMS.txt)
+          (cd release-assets && sha256sum * | sort -k2 > /tmp/SHA256SUMS.txt)
+          mv /tmp/SHA256SUMS.txt release-assets/SHA256SUMS.txt
           ls -lh release-assets/
 
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.version_tag }}
-          target_commitish: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
+          target_commitish: ${{ github.sha }}
           name: PlanTerra ${{ needs.prepare.outputs.version_tag }}
           draft: ${{ needs.prepare.outputs.is_draft == 'true' }}
           prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
@@ -422,6 +504,11 @@ jobs:
           overwrite_files: true
           files: release-assets/*
           body: |
+            ### Build Status Summary
+            - **Desktop Matrix (Windows / Linux / macOS):** `${{ needs.build-desktop.result }}`
+            - **Web / Server Archive:** `${{ needs.build-web.result }}`
+            - **Container Package (GHCR):** `${{ needs.publish-container.result }}`
+
             ### Downloads
             - **Windows (x64)**: `.msi` and `-setup.exe` installers
             - **macOS (Universal)**: `.dmg` disk image and `.app.tar.gz` archive (Apple Silicon & Intel)

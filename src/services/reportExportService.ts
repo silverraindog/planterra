@@ -1,13 +1,30 @@
 import { jsPDF } from 'jspdf';
-import { Project, getTaskStatus, normalizeBudgetConfig, expenseAmountInBase } from '../types/project';
+import {
+  Project,
+  CurrencyCode,
+  getTaskStatus,
+  normalizeBudgetConfig,
+  expenseAmountInBase,
+  computeBudgetSummaryAndAlerts,
+} from '../types/project';
 import { APP_VERSION, getGitHubUrls } from './githubService';
+import { formatMoney } from './currencyService';
+
+export interface ReportCurrencyContext {
+  displayCurrency?: CurrencyCode;
+  exchangeRate?: number; // 1 baseCurrency = exchangeRate displayCurrency
+  locale?: string;
+}
 
 export interface ExportOptions {
   includeSummary: boolean;
   includeGuide: boolean;
   includeComponents: boolean;
   includeMaterials: boolean;
+  includeExpenses: boolean;
   includeMaintenance: boolean;
+  includeRisks: boolean;
+  includePhotos: boolean;
   includeCitations: boolean;
 }
 
@@ -16,7 +33,10 @@ export const defaultExportOptions: ExportOptions = {
   includeGuide: true,
   includeComponents: true,
   includeMaterials: true,
+  includeExpenses: true,
   includeMaintenance: true,
+  includeRisks: true,
+  includePhotos: true,
   includeCitations: true,
 };
 
@@ -67,6 +87,7 @@ export interface ProjectReleaseSnapshot {
   workPhotoCount: number;
   citationCount: number;
   layoutMarkerCount: number;
+  riskCount?: number;
 }
 
 export interface ReleaseChangeGroups {
@@ -91,6 +112,7 @@ export interface ReleaseChangeGroups {
     expenseCount: number;
     photoCount: number;
     citationCount: number;
+    openRiskCount: number;
   };
 }
 
@@ -142,6 +164,7 @@ export function createProjectSnapshot(project: Project, tag: string): ProjectRel
     workPhotoCount: (project.workPhotos || []).length,
     citationCount: (project.citations || []).length,
     layoutMarkerCount: project.layout?.markers?.length || 0,
+    riskCount: (project.risks || []).length,
   };
 }
 
@@ -210,6 +233,7 @@ export function computeReleaseChanges(
     expenseCount: expenses.length,
     photoCount: (project.workPhotos || []).length,
     citationCount: (project.citations || []).length,
+    openRiskCount: (project.risks || []).filter((r) => r.status !== 'Resolved').length,
   };
 
   const added: string[] = [];
@@ -519,12 +543,69 @@ export function downloadReleaseNotesMarkdown(
 }
 
 // ---------------------------------------------------------------------------
+// Currency Formatting Helper (never hardcodes '$')
+// ---------------------------------------------------------------------------
+function resolveReportFormatter(project: Project, currencyCtx?: ReportCurrencyContext) {
+  const budgetCfg = normalizeBudgetConfig(project.budgetConfig);
+  const baseCurrency = budgetCfg.baseCurrency;
+  const displayCurrency: CurrencyCode = currencyCtx?.displayCurrency || baseCurrency;
+  const rate =
+    displayCurrency === baseCurrency
+      ? 1
+      : typeof currencyCtx?.exchangeRate === 'number' && Number.isFinite(currencyCtx.exchangeRate) && currencyCtx.exchangeRate > 0
+        ? currencyCtx.exchangeRate
+        : 1;
+  const effectiveCurrency: CurrencyCode =
+    displayCurrency !== baseCurrency && rate === 1 && !(currencyCtx?.exchangeRate && currencyCtx.exchangeRate > 0)
+      ? baseCurrency
+      : displayCurrency;
+  const locale = currencyCtx?.locale;
+
+  return {
+    baseCurrency,
+    effectiveCurrency,
+    rate,
+    locale,
+    formatBase: (amountBase: number, opts?: { whole?: boolean }) =>
+      formatMoney((Number(amountBase) || 0) * rate, effectiveCurrency, {
+        whole: opts?.whole,
+        locale,
+      }),
+    formatIn: (amount: number, code: CurrencyCode, opts?: { whole?: boolean }) =>
+      formatMoney(Number(amount) || 0, code, { whole: opts?.whole, locale }),
+  };
+}
+
+function detectImageFormat(dataUrl: string): 'JPEG' | 'PNG' | 'WEBP' | null {
+  const match = /^data:image\/(jpeg|jpg|png|webp);base64,/i.exec(dataUrl);
+  if (!match) return null;
+  const sub = match[1].toLowerCase();
+  if (sub === 'jpg' || sub === 'jpeg') return 'JPEG';
+  if (sub === 'png') return 'PNG';
+  if (sub === 'webp') return 'WEBP';
+  return null;
+}
+
+// ---------------------------------------------------------------------------
 // 1. Markdown Generator
 // ---------------------------------------------------------------------------
-export function generateMarkdownReport(project: Project, options: ExportOptions = defaultExportOptions): string {
+export function generateMarkdownReport(
+  project: Project,
+  options: ExportOptions = defaultExportOptions,
+  currencyCtx?: ReportCurrencyContext
+): string {
   const componentsList = project.components || project.plants || [];
-  const totalCost = project.materials.reduce((sum, m) => sum + (m.estimatedCost || 0), 0);
-  const purchasedCost = project.materials.filter(m => m.purchased).reduce((sum, m) => sum + (m.estimatedCost || 0), 0);
+  const expenses = project.expenses || [];
+  const risks = project.risks || [];
+  const workPhotos = project.workPhotos || [];
+  const expensePhotos = expenses.filter((e) => Boolean(e.workPhotoUrl));
+  const receiptPhotos = expenses.filter((e) => Boolean(e.receiptImageUrl));
+  const money = resolveReportFormatter(project, currencyCtx);
+  const budgetSummary = computeBudgetSummaryAndAlerts(project.materials || [], expenses, project.budgetConfig);
+  const purchasedCost = (project.materials || []).filter((m) => m.purchased).reduce((sum, m) => sum + (m.estimatedCost || 0), 0);
+
+  const milestoneMap = new Map((project.timeline?.items || []).map((item) => [item.id, item]));
+  const materialMap = new Map((project.materials || []).map((m) => [m.id, m.item]));
 
   let md = `# PlanTerra Project Blueprint: ${project.name}\n\n`;
   md += `> **Domain / Category:** ${project.category}  \n`;
@@ -532,16 +613,19 @@ export function generateMarkdownReport(project: Project, options: ExportOptions 
   md += `> **Environmental Rating:** ${project.hardinessZoneOrClimate || 'Standard Climate'}  \n`;
   md += `> **Dimensions / Scale:** ${project.dimensions}  \n`;
   md += `> **Operating Medium:** ${project.primaryMedium}  \n`;
+  md += `> **Reporting Currency:** ${money.effectiveCurrency}${money.effectiveCurrency !== money.baseCurrency ? ` (converted from ${money.baseCurrency})` : ''}  \n`;
   md += `> **Generated:** ${new Date(project.createdAt).toLocaleDateString()}  \n\n`;
   md += `---\n\n`;
 
+  let sectionNum = 1;
+
   if (options.includeSummary) {
-    md += `## 1. Executive Summary & Design Philosophy\n\n`;
+    md += `## ${sectionNum++}. Executive Summary & Design Philosophy\n\n`;
     md += `${project.summary}\n\n`;
   }
 
   if (options.includeGuide && project.constructionGuide?.length > 0) {
-    md += `## 2. Phased Implementation & Construction Guide\n\n`;
+    md += `## ${sectionNum++}. Phased Implementation & Construction Guide\n\n`;
     project.constructionGuide.forEach((step, idx) => {
       md += `${idx + 1}. **Phase ${idx + 1}:** ${step}\n`;
     });
@@ -557,7 +641,7 @@ export function generateMarkdownReport(project: Project, options: ExportOptions 
   }
 
   if (options.includeComponents && componentsList.length > 0) {
-    md += `## 3. Components, Flora & Technical Specifications\n\n`;
+    md += `## ${sectionNum++}. Components, Flora & Technical Specifications\n\n`;
     md += `| Item / Spec | Classification | Timing / Phase | Specifications | Spacing / Qty | Status |\n`;
     md += `|:---|:---|:---|:---|:---|:---:|\n`;
     componentsList.forEach((c) => {
@@ -571,21 +655,42 @@ export function generateMarkdownReport(project: Project, options: ExportOptions 
   }
 
   if (options.includeMaterials && project.materials?.length > 0) {
-    md += `## 4. Bill of Materials & Estimated Budget\n\n`;
-    md += `| Item Description | Category | Quantity | Est. Cost ($) | Status | Supplier |\n`;
+    md += `## ${sectionNum++}. Bill of Materials & Estimated Budget\n\n`;
+    md += `| Item Description | Category | Quantity | Est. Cost (${money.effectiveCurrency}) | Status | Supplier |\n`;
     md += `|:---|:---|:---|:---:|:---:|:---|\n`;
     project.materials.forEach((m) => {
       const status = m.purchased ? '✅ Acquired' : '⚪ Needed';
-      md += `| **${m.item}** | ${m.category} | ${m.quantity} | $${m.estimatedCost} | ${status} | ${m.supplierOrSource || 'Local Supply'} |\n`;
+      md += `| **${m.item}** | ${m.category} | ${m.quantity} | ${money.formatBase(m.estimatedCost)} | ${status} | ${m.supplierOrSource || 'Local Supply'} |\n`;
     });
     md += `\n`;
-    md += `**Budget Summary:**\n`;
-    md += `- **Total Estimated Expenditure:** $${totalCost.toLocaleString()}\n`;
-    md += `- **Total Acquired / Invested:** $${purchasedCost.toLocaleString()} (${totalCost > 0 ? Math.round((purchasedCost / totalCost) * 100) : 0}%)\n\n`;
+    md += `**Budget Summary (${money.effectiveCurrency}):**\n`;
+    md += `- **Total Estimated Expenditure:** ${money.formatBase(budgetSummary.totalEstimatedBase)}\n`;
+    if (budgetSummary.config.customBudgetCap !== null) {
+      md += `- **Custom Budget Cap:** ${money.formatBase(budgetSummary.config.customBudgetCap)}\n`;
+    }
+    md += `- **Total Acquired / Invested (BOM):** ${money.formatBase(purchasedCost)} (${budgetSummary.totalEstimatedBase > 0 ? Math.round((purchasedCost / budgetSummary.totalEstimatedBase) * 100) : 0}%)\n\n`;
+  }
+
+  if (options.includeExpenses && expenses.length > 0) {
+    md += `## ${sectionNum++}. Expenses Log & Budget Variance\n\n`;
+    const variance = budgetSummary.effectiveBudgetBase - budgetSummary.totalActualBase;
+    md += `- **Planned Budget:** ${money.formatBase(budgetSummary.effectiveBudgetBase)}\n`;
+    md += `- **Actual Spend Logged:** ${money.formatBase(budgetSummary.totalActualBase)} (${budgetSummary.spentPct.toFixed(1)}% across ${expenses.length} entr${expenses.length === 1 ? 'y' : 'ies'})\n`;
+    md += `- **Variance (${variance >= 0 ? 'Remaining' : 'Over Budget'}):** ${money.formatBase(Math.abs(variance))}\n\n`;
+    md += `| Date | Description | Category | Linked Material | Vendor / Ref | Amount |\n`;
+    md += `|:---|:---|:---|:---|:---|:---:|\n`;
+    expenses.forEach((e) => {
+      const amtBase = expenseAmountInBase(e, money.baseCurrency);
+      const origNote = e.currency !== money.effectiveCurrency ? ` *(${money.formatIn(e.amount, e.currency)})*` : '';
+      const matName = e.materialId ? (materialMap.get(e.materialId) || 'Linked') : 'Unbudgeted';
+      const vendorRef = [e.vendor, e.receiptRef].filter(Boolean).join(' · ') || '—';
+      md += `| ${e.date} | **${e.title}** | ${e.category} | ${matName} | ${vendorRef} | ${money.formatBase(amtBase)}${origNote} |\n`;
+    });
+    md += `\n`;
   }
 
   if (options.includeMaintenance && project.maintenanceTasks?.length > 0) {
-    md += `## 5. Seasonal Maintenance & Operational Protocol\n\n`;
+    md += `## ${sectionNum++}. Seasonal Maintenance & Operational Protocol\n\n`;
     md += `| Season | Task | Frequency | Priority | Target Window | Status |\n`;
     md += `|:---|:---|:---|:---:|:---:|:---:|\n`;
     project.maintenanceTasks.forEach((t) => {
@@ -601,8 +706,43 @@ export function generateMarkdownReport(project: Project, options: ExportOptions 
     md += `\n`;
   }
 
+  if (options.includeRisks && risks.length > 0) {
+    md += `## ${sectionNum++}. Risks & Issues Log\n\n`;
+    md += `| Severity | Status | Issue / Risk | Linked Milestone | Owner | Mitigation |\n`;
+    md += `|:---:|:---:|:---|:---|:---|:---|\n`;
+    risks.forEach((r) => {
+      const ms = r.linkedMilestoneId ? milestoneMap.get(r.linkedMilestoneId) : undefined;
+      const msText = ms ? `${ms.title} (${ms.endDate})` : '—';
+      md += `| **${r.severity}** | ${r.status} | ${r.title} | ${msText} | ${r.owner || '—'} | ${r.mitigation || '—'} |\n`;
+    });
+    md += `\n`;
+  }
+
+  if (options.includePhotos && (workPhotos.length > 0 || expensePhotos.length > 0 || receiptPhotos.length > 0)) {
+    md += `## ${sectionNum++}. Work Progress Photos & Attached Receipts\n\n`;
+    if (workPhotos.length > 0 || expensePhotos.length > 0) {
+      md += `### Work Progress Gallery (${workPhotos.length + expensePhotos.length})\n\n`;
+      workPhotos.forEach((p) => {
+        md += `- **${p.title}** (${p.date}${p.stageOrPhase ? ` · ${p.stageOrPhase}` : ''})${p.caption ? ` — ${p.caption}` : ''}\n`;
+      });
+      expensePhotos.forEach((e) => {
+        md += `- **${e.title}** (${e.date} · Expense Delivery/Work Photo · ${e.category})\n`;
+      });
+      md += `\n`;
+    }
+    if (receiptPhotos.length > 0) {
+      md += `### Attached Receipts (${receiptPhotos.length})\n\n`;
+      receiptPhotos.forEach((e) => {
+        const amtBase = expenseAmountInBase(e, money.baseCurrency);
+        md += `- **${e.title}** — ${money.formatBase(amtBase)} (${e.date}${e.receiptRef ? ` · Ref: ${e.receiptRef}` : ''}${e.vendor ? ` · ${e.vendor}` : ''})\n`;
+      });
+      md += `\n`;
+    }
+    md += `*Embedded photo thumbnails and receipt scans are included in the PDF export.*\n\n`;
+  }
+
   if (options.includeCitations && project.citations?.length > 0) {
-    md += `## 6. Research Citations & Grounded References\n\n`;
+    md += `## ${sectionNum++}. Research Citations & Grounded References\n\n`;
     project.citations.forEach((c) => {
       md += `- [**${c.title}**](${c.url}) — *${c.sourceEngine || 'Web Reference'}*\n`;
       if (c.snippet) {
@@ -618,8 +758,12 @@ export function generateMarkdownReport(project: Project, options: ExportOptions 
 }
 
 // Download Markdown as file
-export function downloadMarkdownReport(project: Project, options: ExportOptions = defaultExportOptions): void {
-  const content = generateMarkdownReport(project, options);
+export function downloadMarkdownReport(
+  project: Project,
+  options: ExportOptions = defaultExportOptions,
+  currencyCtx?: ReportCurrencyContext
+): void {
+  const content = generateMarkdownReport(project, options, currencyCtx);
   const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const safeName = project.name.toLowerCase().replace(/[^a-z0-9]+/g, '_');
@@ -635,26 +779,29 @@ export function downloadMarkdownReport(project: Project, options: ExportOptions 
 // ---------------------------------------------------------------------------
 // 2. Executive PDF Generator (jsPDF)
 // ---------------------------------------------------------------------------
-export async function downloadPdfReport(project: Project, options: ExportOptions = defaultExportOptions): Promise<void> {
+export async function downloadPdfReport(
+  project: Project,
+  options: ExportOptions = defaultExportOptions,
+  currencyCtx?: ReportCurrencyContext
+): Promise<void> {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'pt',
     format: 'a4',
   });
 
+  const money = resolveReportFormatter(project, currencyCtx);
+  const expenses = project.expenses || [];
+  const risks = project.risks || [];
+  const workPhotos = project.workPhotos || [];
+  const budgetSummary = computeBudgetSummaryAndAlerts(project.materials || [], expenses, project.budgetConfig);
+  const milestoneMap = new Map((project.timeline?.items || []).map((item) => [item.id, item]));
+
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const margin = 45;
   const contentWidth = pageWidth - margin * 2;
   let y = margin;
-
-  const checkPageBreak = (neededHeight: number) => {
-    if (y + neededHeight > pageHeight - margin - 30) {
-      doc.addPage();
-      y = margin + 15;
-      renderFooter();
-    }
-  };
 
   const renderFooter = () => {
     const pageNum = doc.getNumberOfPages();
@@ -663,6 +810,14 @@ export async function downloadPdfReport(project: Project, options: ExportOptions
     doc.setTextColor(140, 140, 140);
     doc.text(`PlanTerra Project Architect • ${project.name}`, margin, pageHeight - 25);
     doc.text(`Page ${pageNum}`, pageWidth - margin - 35, pageHeight - 25);
+  };
+
+  const checkPageBreak = (neededHeight: number) => {
+    if (y + neededHeight > pageHeight - margin - 30) {
+      doc.addPage();
+      y = margin + 15;
+      renderFooter();
+    }
   };
 
   // --- Document Cover / Header Banner ---
@@ -678,7 +833,7 @@ export async function downloadPdfReport(project: Project, options: ExportOptions
   doc.setFontSize(9);
   doc.setTextColor(214, 211, 209);
   doc.text('Universal Project Blueprint & Specification Report', margin + 15, y + 42);
-  doc.text(`Generated: ${new Date().toLocaleDateString()}`, margin + 15, y + 55);
+  doc.text(`Generated: ${new Date().toLocaleDateString()} • Currency: ${money.effectiveCurrency}`, margin + 15, y + 55);
 
   y += 85;
 
@@ -686,19 +841,21 @@ export async function downloadPdfReport(project: Project, options: ExportOptions
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
   doc.setTextColor(24, 24, 27);
-  doc.text(project.name, margin, y);
-  y += 18;
+  doc.text(doc.splitTextToSize(project.name, contentWidth), margin, y);
+  y += 20;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(82, 82, 91);
   const metaText = `Category: ${project.category}   •   Location: ${project.location} (${project.timezone}, ${project.hemisphere})   •   Scale: ${project.dimensions}`;
-  doc.text(metaText, margin, y);
-  y += 14;
+  const metaLines = doc.splitTextToSize(metaText, contentWidth);
+  doc.text(metaLines, margin, y);
+  y += metaLines.length * 12 + 2;
 
   const subMeta = `Climate Rating: ${project.hardinessZoneOrClimate || 'Standard'}   •   Operating Medium: ${project.primaryMedium}`;
-  doc.text(subMeta, margin, y);
-  y += 20;
+  const subMetaLines = doc.splitTextToSize(subMeta, contentWidth);
+  doc.text(subMetaLines, margin, y);
+  y += subMetaLines.length * 12 + 8;
 
   // Thin dividing line
   doc.setDrawColor(214, 211, 209);
@@ -706,13 +863,15 @@ export async function downloadPdfReport(project: Project, options: ExportOptions
   doc.line(margin, y, pageWidth - margin, y);
   y += 18;
 
-  // --- Section 1: Executive Summary ---
+  let sectionNum = 1;
+
+  // --- Executive Summary ---
   if (options.includeSummary) {
     checkPageBreak(80);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.setTextColor(16, 185, 129);
-    doc.text('1. Executive Summary', margin, y);
+    doc.text(`${sectionNum++}. Executive Summary`, margin, y);
     y += 14;
 
     doc.setFont('helvetica', 'normal');
@@ -727,13 +886,13 @@ export async function downloadPdfReport(project: Project, options: ExportOptions
     y += 14;
   }
 
-  // --- Section 2: Phased Implementation Guide ---
+  // --- Phased Implementation Guide ---
   if (options.includeGuide && project.constructionGuide?.length > 0) {
     checkPageBreak(70);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.setTextColor(16, 185, 129);
-    doc.text('2. Phased Execution & Construction Guide', margin, y);
+    doc.text(`${sectionNum++}. Phased Execution & Construction Guide`, margin, y);
     y += 14;
 
     project.constructionGuide.forEach((step, idx) => {
@@ -748,7 +907,7 @@ export async function downloadPdfReport(project: Project, options: ExportOptions
       const stepLines = doc.splitTextToSize(step, contentWidth - 45);
       stepLines.forEach((sLine: string, sIdx: number) => {
         checkPageBreak(11);
-        doc.text(sLine, margin + 45, y + (sIdx * 11));
+        doc.text(sLine, margin + 45, y + sIdx * 11);
       });
       y += stepLines.length * 11 + 6;
     });
@@ -758,7 +917,7 @@ export async function downloadPdfReport(project: Project, options: ExportOptions
       checkPageBreak(40);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10);
-      doc.setTextColor(180, 83, 9); // Amber
+      doc.setTextColor(180, 83, 9);
       doc.text('Important Technical Warnings & Pitfalls to Avoid:', margin, y);
       y += 12;
 
@@ -777,17 +936,16 @@ export async function downloadPdfReport(project: Project, options: ExportOptions
     y += 14;
   }
 
-  // --- Section 3: Technical Components Inventory ---
+  // --- Technical Components Inventory ---
   const componentsList = project.components || project.plants || [];
   if (options.includeComponents && componentsList.length > 0) {
     checkPageBreak(90);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.setTextColor(16, 185, 129);
-    doc.text('3. Technical Components & Elements', margin, y);
+    doc.text(`${sectionNum++}. Technical Components & Elements`, margin, y);
     y += 14;
 
-    // Table Header
     doc.setFillColor(245, 245, 244);
     doc.rect(margin, y, contentWidth, 18, 'F');
     doc.setFont('helvetica', 'bold');
@@ -809,20 +967,20 @@ export async function downloadPdfReport(project: Project, options: ExportOptions
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(80, 80, 80);
       doc.text(c.type, margin + 170, y);
-      doc.text(c.primaryWindowOrPhase || (c as any).indoorSowWindow || 'Active', margin + 260, y);
+      doc.text(doc.splitTextToSize(c.primaryWindowOrPhase || (c as any).indoorSowWindow || 'Active', 100)[0], margin + 260, y);
       doc.text(doc.splitTextToSize(c.specifications || (c as any).sunlight || 'Standard', 130)[0], margin + 370, y);
       y += 14;
     });
     y += 14;
   }
 
-  // --- Section 4: Bill of Materials ---
+  // --- Bill of Materials ---
   if (options.includeMaterials && project.materials?.length > 0) {
     checkPageBreak(90);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.setTextColor(16, 185, 129);
-    doc.text('4. Bill of Materials & Budget', margin, y);
+    doc.text(`${sectionNum++}. Bill of Materials & Budget (${money.effectiveCurrency})`, margin, y);
     y += 14;
 
     doc.setFillColor(245, 245, 244);
@@ -831,46 +989,92 @@ export async function downloadPdfReport(project: Project, options: ExportOptions
     doc.setFontSize(8.5);
     doc.setTextColor(68, 64, 60);
     doc.text('Item Description', margin + 6, y + 12);
-    doc.text('Category', margin + 210, y + 12);
-    doc.text('Qty', margin + 330, y + 12);
-    doc.text('Est. Cost', margin + 420, y + 12);
+    doc.text('Category', margin + 205, y + 12);
+    doc.text('Qty', margin + 320, y + 12);
+    doc.text('Est. Cost', margin + 410, y + 12);
     y += 20;
 
-    let sumCost = 0;
     project.materials.forEach((m) => {
       checkPageBreak(16);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(40, 40, 40);
-      doc.text(doc.splitTextToSize(m.item, 195)[0], margin + 6, y);
-      doc.text(m.category, margin + 210, y);
-      doc.text(m.quantity, margin + 330, y);
+      doc.text(doc.splitTextToSize(m.item, 190)[0], margin + 6, y);
+      doc.text(doc.splitTextToSize(m.category, 108)[0], margin + 205, y);
+      doc.text(doc.splitTextToSize(m.quantity, 82)[0], margin + 320, y);
       doc.setFont('helvetica', 'bold');
-      doc.text(`$${m.estimatedCost}`, margin + 420, y);
-      sumCost += m.estimatedCost || 0;
+      doc.text(money.formatBase(m.estimatedCost), margin + 410, y);
       y += 14;
     });
 
-    // Total row
-    checkPageBreak(22);
+    checkPageBreak(24);
     doc.setDrawColor(200, 200, 200);
     doc.line(margin, y - 4, pageWidth - margin, y - 4);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
     doc.setTextColor(24, 24, 27);
-    doc.text('Total Estimated Budget:', margin + 280, y + 6);
+    doc.text('Total Estimated Budget:', margin + 260, y + 6);
     doc.setTextColor(16, 185, 129);
-    doc.text(`$${sumCost.toLocaleString()}`, margin + 420, y + 6);
+    doc.text(money.formatBase(budgetSummary.totalEstimatedBase), margin + 410, y + 6);
     y += 22;
   }
 
-  // --- Section 5: Seasonal Maintenance ---
+  // --- Expenses Log & Budget Variance ---
+  if (options.includeExpenses && expenses.length > 0) {
+    checkPageBreak(90);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(16, 185, 129);
+    doc.text(`${sectionNum++}. Expenses Log & Budget Variance (${money.effectiveCurrency})`, margin, y);
+    y += 14;
+
+    const variance = budgetSummary.effectiveBudgetBase - budgetSummary.totalActualBase;
+    doc.setFillColor(245, 245, 244);
+    doc.rect(margin, y, contentWidth, 24, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(40, 40, 40);
+    doc.text(`Planned: ${money.formatBase(budgetSummary.effectiveBudgetBase)}`, margin + 8, y + 15);
+    doc.text(`Actual: ${money.formatBase(budgetSummary.totalActualBase)} (${budgetSummary.spentPct.toFixed(1)}%)`, margin + 170, y + 15);
+    doc.setTextColor(variance >= 0 ? 5 : 190, variance >= 0 ? 150 : 18, variance >= 0 ? 105 : 60);
+    doc.text(`${variance >= 0 ? 'Remaining' : 'Over'}: ${money.formatBase(Math.abs(variance))}`, margin + 355, y + 15);
+    y += 32;
+
+    doc.setFillColor(245, 245, 244);
+    doc.rect(margin, y, contentWidth, 16, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(68, 64, 60);
+    doc.text('Date', margin + 6, y + 11);
+    doc.text('Expense', margin + 72, y + 11);
+    doc.text('Vendor / Ref', margin + 275, y + 11);
+    doc.text('Amount', margin + 410, y + 11);
+    y += 18;
+
+    expenses.forEach((e) => {
+      checkPageBreak(15);
+      const amtBase = expenseAmountInBase(e, money.baseCurrency);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.8);
+      doc.setTextColor(40, 40, 40);
+      doc.text(e.date, margin + 6, y);
+      doc.text(doc.splitTextToSize(e.title, 195)[0], margin + 72, y);
+      const vr = [e.vendor, e.receiptRef].filter(Boolean).join(' · ') || '—';
+      doc.text(doc.splitTextToSize(vr, 128)[0], margin + 275, y);
+      doc.setFont('helvetica', 'bold');
+      doc.text(money.formatBase(amtBase), margin + 410, y);
+      y += 13;
+    });
+    y += 14;
+  }
+
+  // --- Seasonal Maintenance ---
   if (options.includeMaintenance && project.maintenanceTasks?.length > 0) {
     checkPageBreak(90);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.setTextColor(16, 185, 129);
-    doc.text('5. Seasonal Maintenance & Operational Protocol', margin, y);
+    doc.text(`${sectionNum++}. Seasonal Maintenance & Operational Protocol`, margin, y);
     y += 14;
 
     project.maintenanceTasks.forEach((t) => {
@@ -885,7 +1089,11 @@ export async function downloadPdfReport(project: Project, options: ExportOptions
           : taskStatus === 'in_progress'
             ? 'In Progress'
             : 'To Do';
-      doc.text(`[${t.season}] ${t.title} (${statusLabel} • ${t.priority} Priority • ${t.frequency})`, margin + 6, y);
+      doc.text(
+        doc.splitTextToSize(`[${t.season}] ${t.title} (${statusLabel} • ${t.priority} Priority • ${t.frequency})`, contentWidth - 8)[0],
+        margin + 6,
+        y
+      );
       y += 11;
 
       doc.setFont('helvetica', 'normal');
@@ -902,27 +1110,166 @@ export async function downloadPdfReport(project: Project, options: ExportOptions
     y += 14;
   }
 
-  // --- Section 6: Citations & Sources ---
+  // --- Risks & Issues Log ---
+  if (options.includeRisks && risks.length > 0) {
+    checkPageBreak(80);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(16, 185, 129);
+    doc.text(`${sectionNum++}. Risks & Issues Log`, margin, y);
+    y += 14;
+
+    risks.forEach((r) => {
+      checkPageBreak(34);
+      const ms = r.linkedMilestoneId ? milestoneMap.get(r.linkedMilestoneId) : undefined;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(
+        r.severity === 'Critical' ? 190 : r.severity === 'High' ? 180 : 30,
+        r.severity === 'Critical' ? 18 : r.severity === 'High' ? 83 : 41,
+        r.severity === 'Critical' ? 60 : r.severity === 'High' ? 9 : 59
+      );
+      doc.text(
+        doc.splitTextToSize(`[${r.severity.toUpperCase()} • ${r.status}] ${r.title}`, contentWidth - 8)[0],
+        margin + 6,
+        y
+      );
+      y += 11;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.8);
+      doc.setTextColor(80, 80, 80);
+      const details = [
+        r.category,
+        r.owner ? `Owner: ${r.owner}` : '',
+        r.dueDate ? `Due: ${r.dueDate}` : '',
+        ms ? `Milestone: ${ms.title}` : '',
+      ].filter(Boolean).join('  •  ');
+      if (details) {
+        doc.text(doc.splitTextToSize(details, contentWidth - 18)[0], margin + 14, y);
+        y += 10;
+      }
+      if (r.mitigation) {
+        const mitLines = doc.splitTextToSize(`Mitigation: ${r.mitigation}`, contentWidth - 18);
+        mitLines.forEach((line: string) => {
+          checkPageBreak(10);
+          doc.text(line, margin + 14, y);
+          y += 10;
+        });
+      }
+      y += 5;
+    });
+    y += 10;
+  }
+
+  // --- Work Progress Photos & Attached Receipts ---
+  const pdfPhotos: Array<{ title: string; subtitle: string; dataUrl: string }> = [];
+  if (options.includePhotos) {
+    workPhotos.forEach((p) => {
+      if (p.imageUrl) {
+        pdfPhotos.push({
+          title: p.title,
+          subtitle: [p.date, p.stageOrPhase, p.caption].filter(Boolean).join(' · '),
+          dataUrl: p.imageUrl,
+        });
+      }
+    });
+    expenses.forEach((e) => {
+      if (e.workPhotoUrl) {
+        pdfPhotos.push({
+          title: `${e.title} (Work Photo)`,
+          subtitle: [e.date, e.category].filter(Boolean).join(' · '),
+          dataUrl: e.workPhotoUrl,
+        });
+      }
+      if (e.receiptImageUrl) {
+        const amtBase = expenseAmountInBase(e, money.baseCurrency);
+        pdfPhotos.push({
+          title: `${e.title} (Receipt)`,
+          subtitle: [e.date, money.formatBase(amtBase), e.receiptRef].filter(Boolean).join(' · '),
+          dataUrl: e.receiptImageUrl,
+        });
+      }
+    });
+  }
+
+  if (options.includePhotos && pdfPhotos.length > 0) {
+    checkPageBreak(170);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(16, 185, 129);
+    doc.text(`${sectionNum++}. Work Progress Photos & Attached Receipts`, margin, y);
+    y += 16;
+
+    const colGap = 14;
+    const cardW = (contentWidth - colGap) / 2;
+    const imgH = 128;
+    const cardH = imgH + 34;
+
+    for (let i = 0; i < pdfPhotos.length; i += 2) {
+      checkPageBreak(cardH + 10);
+      for (let col = 0; col < 2; col++) {
+        const item = pdfPhotos[i + col];
+        if (!item) continue;
+        const x = margin + col * (cardW + colGap);
+
+        doc.setDrawColor(214, 211, 209);
+        doc.setLineWidth(0.5);
+        doc.rect(x, y, cardW, cardH);
+
+        const fmt = detectImageFormat(item.dataUrl);
+        if (fmt) {
+          try {
+            doc.addImage(item.dataUrl, fmt, x + 4, y + 4, cardW - 8, imgH - 4, undefined, 'FAST');
+          } catch {
+            doc.setFont('helvetica', 'italic');
+            doc.setFontSize(8);
+            doc.setTextColor(140, 140, 140);
+            doc.text('Image preview unavailable', x + 10, y + imgH / 2);
+          }
+        } else {
+          doc.setFont('helvetica', 'italic');
+          doc.setFontSize(8);
+          doc.setTextColor(140, 140, 140);
+          doc.text('External/unsupported image format', x + 10, y + imgH / 2);
+        }
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor(24, 24, 27);
+        doc.text(doc.splitTextToSize(item.title, cardW - 10)[0], x + 5, y + imgH + 11);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7);
+        doc.setTextColor(100, 100, 100);
+        doc.text(doc.splitTextToSize(item.subtitle || '—', cardW - 10)[0], x + 5, y + imgH + 22);
+      }
+      y += cardH + 10;
+    }
+    y += 8;
+  }
+
+  // --- Citations & Sources ---
   if (options.includeCitations && project.citations?.length > 0) {
     checkPageBreak(80);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.setTextColor(16, 185, 129);
-    doc.text('6. Research Citations & Grounded Web Sources', margin, y);
+    doc.text(`${sectionNum++}. Research Citations & Grounded Web Sources`, margin, y);
     y += 14;
 
     project.citations.forEach((c) => {
       checkPageBreak(22);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
-      doc.setTextColor(2, 132, 199); // Sky blue
+      doc.setTextColor(2, 132, 199);
       doc.text(`• ${c.title} (${c.sourceEngine || 'Web Source'})`, margin + 4, y);
       y += 10;
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.5);
       doc.setTextColor(120, 120, 120);
-      doc.text(c.url, margin + 12, y);
+      doc.text(doc.splitTextToSize(c.url, contentWidth - 16)[0], margin + 12, y);
       y += 11;
     });
   }

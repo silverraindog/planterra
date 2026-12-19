@@ -820,6 +820,24 @@ export interface ProjectIdea {
   tags: string[];
 }
 
+export type RiskSeverity = 'Low' | 'Medium' | 'High' | 'Critical';
+export type RiskStatus = 'Open' | 'Mitigating' | 'Resolved';
+
+export interface ProjectRisk {
+  id: string;
+  title: string;
+  description?: string;
+  severity: RiskSeverity;
+  status: RiskStatus;
+  category?: string;
+  mitigation?: string;
+  owner?: string;
+  dueDate?: string; // YYYY-MM-DD
+  linkedMilestoneId?: string; // References GanttItem.id in project.timeline.items
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -847,6 +865,7 @@ export interface Project {
   materials: MaterialItem[];
   maintenanceTasks: MaintenanceTask[];
   expenses?: ExpenseEntry[];
+  risks?: ProjectRisk[];
 
   // Optional visual spatial layout, Gantt timeline & budget configuration
   layout?: ProjectLayout;

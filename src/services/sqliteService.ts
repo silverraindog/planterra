@@ -9,6 +9,7 @@ import {
   ProjectLayout,
   ProjectTimeline,
   ProjectWorkPhoto,
+  ProjectRisk,
   ExpenseEntry,
   ProjectBudgetConfig,
   getTaskStatus,
@@ -24,6 +25,134 @@ let sqlJsPromise: Promise<SqlJsStatic> | null = null;
 let initPromise: Promise<Database> | null = null;
 
 const DB_STORAGE_KEY = 'planterra_sqlite_binary';
+const IDB_NAME = 'planterra_db';
+const IDB_VERSION = 1;
+const IDB_STORE_NAME = 'sqlite_store';
+
+type StorageBackend = 'indexeddb' | 'localstorage';
+let activeBackend: StorageBackend = 'indexeddb';
+
+// Serialized persistence queue so concurrent saves never overwrite newer bytes with older ones
+let persistChain: Promise<void> = Promise.resolve();
+let pendingBinarySnapshot: Uint8Array | null = null;
+let isFlushScheduled = false;
+
+export interface SQLiteStorageInfo {
+  backend: StorageBackend;
+  dbBytes: number;
+  usageBytes?: number;
+  quotaBytes?: number;
+  tableCounts: {
+    projects: number;
+    components: number;
+    materials: number;
+    maintenance_tasks: number;
+    expenses: number;
+    citations: number;
+  };
+}
+
+function isIndexedDBAvailable(): boolean {
+  return typeof indexedDB !== 'undefined' && indexedDB !== null;
+}
+
+function openPlanTerraIDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (!isIndexedDBAvailable()) {
+      reject(new Error('IndexedDB is unavailable in this environment.'));
+      return;
+    }
+    const request = indexedDB.open(IDB_NAME, IDB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+        db.createObjectStore(IDB_STORE_NAME);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Failed to open IndexedDB.'));
+  });
+}
+
+async function readBinaryFromIDB(): Promise<Uint8Array | null> {
+  const idb = await openPlanTerraIDB();
+  try {
+    return await new Promise<Uint8Array | null>((resolve, reject) => {
+      const tx = idb.transaction(IDB_STORE_NAME, 'readonly');
+      const store = tx.objectStore(IDB_STORE_NAME);
+      const req = store.get(DB_STORAGE_KEY);
+      req.onsuccess = () => {
+        const val = req.result;
+        if (val instanceof Uint8Array) {
+          resolve(val);
+        } else if (val instanceof ArrayBuffer) {
+          resolve(new Uint8Array(val));
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => reject(req.error || new Error('Failed to read SQLite binary from IndexedDB.'));
+    });
+  } finally {
+    idb.close();
+  }
+}
+
+async function writeBinaryToIDB(bytes: Uint8Array): Promise<void> {
+  const idb = await openPlanTerraIDB();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = idb.transaction(IDB_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(IDB_STORE_NAME);
+      // Clone to detach from WASM memory buffer if needed
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const req = store.put(copy, DB_STORAGE_KEY);
+      req.onerror = () => reject(req.error || new Error('Failed to write SQLite binary to IndexedDB.'));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed.'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted.'));
+    });
+  } finally {
+    idb.close();
+  }
+}
+
+function decodeBase64ToBytes(base64: string): Uint8Array {
+  const binaryString = atob(base64);
+  const len = binaryString.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  let binaryString = '';
+  const chunkSize = 8192;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binaryString += String.fromCharCode.apply(null, Array.from(chunk));
+  }
+  return btoa(binaryString);
+}
+
+function loadLocalStorageLegacyBytes(): Uint8Array | null {
+  try {
+    const savedDbBase64 = localStorage.getItem(DB_STORAGE_KEY);
+    if (!savedDbBase64) return null;
+    return decodeBase64ToBytes(savedDbBase64);
+  } catch (err) {
+    console.warn('Could not read legacy SQLite backup from localStorage:', err);
+    return null;
+  }
+}
+
+function writeBinaryToLocalStorage(bytes: Uint8Array): void {
+  const base64 = encodeBytesToBase64(bytes);
+  localStorage.setItem(DB_STORAGE_KEY, base64);
+}
 
 function loadSqlJs(): Promise<SqlJsStatic> {
   if (!sqlJsPromise) {
@@ -48,20 +177,38 @@ export async function initSQLite(): Promise<Database> {
   initPromise = (async () => {
     try {
       const SQL = await loadSqlJs();
+      let savedBytes: Uint8Array | null = null;
+      let migratedFromLocalStorage = false;
 
-      const savedDbBase64 = localStorage.getItem(DB_STORAGE_KEY);
-      if (savedDbBase64) {
+      if (isIndexedDBAvailable()) {
         try {
-          const binaryString = atob(savedDbBase64);
-          const len = binaryString.length;
-          const bytes = new Uint8Array(len);
-          for (let i = 0; i < len; i++) {
-            bytes[i] = binaryString.charCodeAt(i);
+          savedBytes = await readBinaryFromIDB();
+          activeBackend = 'indexeddb';
+        } catch (err) {
+          console.warn('IndexedDB unavailable, falling back to localStorage:', err);
+          activeBackend = 'localstorage';
+        }
+      } else {
+        activeBackend = 'localstorage';
+      }
+
+      if (!savedBytes) {
+        const legacyBytes = loadLocalStorageLegacyBytes();
+        if (legacyBytes) {
+          savedBytes = legacyBytes;
+          if (activeBackend === 'indexeddb') {
+            migratedFromLocalStorage = true;
           }
-          dbInstance = new SQL.Database(bytes);
+        }
+      }
+
+      if (savedBytes) {
+        try {
+          dbInstance = new SQL.Database(savedBytes);
         } catch (err) {
           console.warn('Could not restore saved SQLite db, creating fresh instance:', err);
           dbInstance = new SQL.Database();
+          migratedFromLocalStorage = false;
         }
       } else {
         dbInstance = new SQL.Database();
@@ -69,6 +216,20 @@ export async function initSQLite(): Promise<Database> {
 
       createTables(dbInstance);
       isInitialized = true;
+
+      if (migratedFromLocalStorage) {
+        await persistDatabase();
+        if (activeBackend === 'indexeddb') {
+          try {
+            localStorage.removeItem(DB_STORAGE_KEY);
+          } catch {
+            // Non-fatal if storage cleanup fails
+          }
+        }
+      } else {
+        await persistDatabase();
+      }
+
       return dbInstance;
     } catch (err) {
       console.error('Failed to init SQLite with WASM:', err);
@@ -104,7 +265,8 @@ function createTables(db: Database) {
       layout_json TEXT,
       timeline_json TEXT,
       budget_config_json TEXT,
-      work_photos_json TEXT
+      work_photos_json TEXT,
+      risks_json TEXT
     );
 
     CREATE TABLE IF NOT EXISTS components (
@@ -188,7 +350,7 @@ function createTables(db: Database) {
     db.run(`UPDATE maintenance_tasks SET status = CASE WHEN completed = 1 THEN 'completed' ELSE 'todo' END;`);
   }
 
-  // Migrate existing SQLite databases that predate the projects.layout_json column
+  // Migrate existing SQLite databases for newer projects JSON columns
   const projectColsRes = db.exec(`PRAGMA table_info(projects);`);
   const existingProjectCols = projectColsRes.length
     ? projectColsRes[0].values.map((colRow) => String(colRow[1]))
@@ -205,6 +367,9 @@ function createTables(db: Database) {
   if (!existingProjectCols.includes('work_photos_json')) {
     db.run(`ALTER TABLE projects ADD COLUMN work_photos_json TEXT;`);
   }
+  if (!existingProjectCols.includes('risks_json')) {
+    db.run(`ALTER TABLE projects ADD COLUMN risks_json TEXT;`);
+  }
 
   // Migrate existing SQLite databases that predate the expenses image columns
   const expenseColsRes = db.exec(`PRAGMA table_info(expenses);`);
@@ -217,25 +382,96 @@ function createTables(db: Database) {
   if (!existingExpenseCols.includes('work_photo')) {
     db.run(`ALTER TABLE expenses ADD COLUMN work_photo TEXT;`);
   }
-
-  persistDatabase();
 }
 
-export function persistDatabase() {
+export async function persistDatabase(): Promise<void> {
   if (!dbInstance) return;
+
+  // Capture latest binary immediately on the calling tick
   try {
-    const binary = dbInstance.export();
-    let binaryString = '';
-    const chunkSize = 8192;
-    for (let i = 0; i < binary.length; i += chunkSize) {
-      const chunk = binary.subarray(i, Math.min(i + chunkSize, binary.length));
-      binaryString += String.fromCharCode.apply(null, Array.from(chunk));
-    }
-    const base64 = btoa(binaryString);
-    localStorage.setItem(DB_STORAGE_KEY, base64);
+    pendingBinarySnapshot = dbInstance.export();
   } catch (err) {
-    console.warn('Could not persist SQLite to localStorage:', err);
+    console.warn('Could not export SQLite binary:', err);
+    return;
   }
+
+  if (isFlushScheduled) {
+    return persistChain;
+  }
+
+  isFlushScheduled = true;
+  persistChain = persistChain.then(async () => {
+    try {
+      while (pendingBinarySnapshot) {
+        const snapshot = pendingBinarySnapshot;
+        pendingBinarySnapshot = null;
+
+        if (activeBackend === 'indexeddb' && isIndexedDBAvailable()) {
+          try {
+            await writeBinaryToIDB(snapshot);
+            continue;
+          } catch (err) {
+            console.warn('IndexedDB write failed, falling back to localStorage:', err);
+            activeBackend = 'localstorage';
+          }
+        }
+
+        try {
+          writeBinaryToLocalStorage(snapshot);
+        } catch (err) {
+          console.warn('Could not persist SQLite to localStorage:', err);
+        }
+      }
+    } finally {
+      isFlushScheduled = false;
+    }
+  });
+
+  return persistChain;
+}
+
+function querySingleCount(db: Database, table: string): number {
+  try {
+    const res = db.exec(`SELECT COUNT(*) FROM ${table};`);
+    if (res.length && res[0].values.length) {
+      return Number(res[0].values[0][0]) || 0;
+    }
+  } catch {
+    // ignore missing table errors
+  }
+  return 0;
+}
+
+export async function getStorageInfo(): Promise<SQLiteStorageInfo> {
+  const db = await initSQLite();
+  const dbBytes = db.export().byteLength;
+
+  let usageBytes: number | undefined;
+  let quotaBytes: number | undefined;
+  if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+    try {
+      const est = await navigator.storage.estimate();
+      if (typeof est.usage === 'number') usageBytes = est.usage;
+      if (typeof est.quota === 'number') quotaBytes = est.quota;
+    } catch {
+      // Storage estimate unavailable
+    }
+  }
+
+  return {
+    backend: activeBackend,
+    dbBytes,
+    usageBytes,
+    quotaBytes,
+    tableCounts: {
+      projects: querySingleCount(db, 'projects'),
+      components: querySingleCount(db, 'components'),
+      materials: querySingleCount(db, 'materials'),
+      maintenance_tasks: querySingleCount(db, 'maintenance_tasks'),
+      expenses: querySingleCount(db, 'expenses'),
+      citations: querySingleCount(db, 'citations'),
+    },
+  };
 }
 
 export function exportDatabaseBinary(): Uint8Array {
@@ -248,7 +484,7 @@ export async function importDatabaseBinary(data: Uint8Array): Promise<void> {
   dbInstance = new SQL.Database(data);
   createTables(dbInstance);
   isInitialized = true;
-  persistDatabase();
+  await persistDatabase();
 }
 
 export async function saveProjectToSQLite(project: Project): Promise<void> {
@@ -258,8 +494,9 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
     `INSERT OR REPLACE INTO projects (
       id, name, category, description, location, timezone, hemisphere,
       climate_zone, dimensions, environment_conditions, primary_medium, is_seasonal,
-      created_at, updated_at, summary, construction_guide, tips_pitfalls, layout_json, timeline_json, budget_config_json, work_photos_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      created_at, updated_at, summary, construction_guide, tips_pitfalls,
+      layout_json, timeline_json, budget_config_json, work_photos_json, risks_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
     [
       project.id,
       project.name,
@@ -282,6 +519,7 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
       project.timeline ? JSON.stringify(project.timeline) : null,
       project.budgetConfig ? JSON.stringify(normalizeBudgetConfig(project.budgetConfig)) : null,
       project.workPhotos && project.workPhotos.length > 0 ? JSON.stringify(project.workPhotos) : null,
+      project.risks && project.risks.length > 0 ? JSON.stringify(project.risks) : null,
     ]
   );
 
@@ -393,7 +631,7 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
     );
   }
 
-  persistDatabase();
+  await persistDatabase();
 }
 
 export async function getAllProjectsFromSQLite(): Promise<Project[]> {
@@ -517,6 +755,7 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
     let timeline: ProjectTimeline | undefined;
     let budgetConfig: ProjectBudgetConfig | undefined;
     let workPhotos: ProjectWorkPhoto[] = [];
+    let risks: ProjectRisk[] = [];
     try {
       constructionGuide = JSON.parse(projectObj.construction_guide || '[]');
       tipsAndPitfalls = JSON.parse(projectObj.tips_pitfalls || '[]');
@@ -542,6 +781,12 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
         const parsed = JSON.parse(projectObj.work_photos_json);
         if (Array.isArray(parsed)) {
           workPhotos = parsed;
+        }
+      }
+      if (projectObj.risks_json) {
+        const parsed = JSON.parse(projectObj.risks_json);
+        if (Array.isArray(parsed)) {
+          risks = parsed;
         }
       }
     } catch {
@@ -571,6 +816,7 @@ export async function getAllProjectsFromSQLite(): Promise<Project[]> {
       materials,
       maintenanceTasks: tasks,
       expenses,
+      ...(risks.length > 0 ? { risks } : {}),
       ...(layout ? { layout } : {}),
       ...(timeline ? { timeline } : {}),
       ...(budgetConfig ? { budgetConfig } : {}),
@@ -591,12 +837,12 @@ export async function deleteProjectFromSQLite(projectId: string): Promise<void> 
   db.run(`DELETE FROM maintenance_tasks WHERE project_id = ?;`, [projectId]);
   db.run(`DELETE FROM citations WHERE project_id = ?;`, [projectId]);
   db.run(`DELETE FROM expenses WHERE project_id = ?;`, [projectId]);
-  persistDatabase();
+  await persistDatabase();
 }
 
 export async function executeRawQuery(sql: string): Promise<{ columns: string[]; values: any[][] }[]> {
   const db = await initSQLite();
   const results = db.exec(sql);
-  persistDatabase();
+  await persistDatabase();
   return results;
 }

@@ -35,29 +35,34 @@ export const RigModal: React.FC<RigModalProps> = ({ isOpen, onClose }) => {
 
   if (!isOpen) return null;
 
-  const rustCodeSnippet = `// Using Rig (https://rig.rs/) in Rust for AI Providers
-use rig::providers::gemini::{self, Gemini};
-use rig::prelude::*;
-use anyhow::Result;
+  const rustCodeSnippet = `// Mirrors src-tauri/src/rig_agent.rs (rig-core 0.47)
+use anyhow::{anyhow, Result};
+use rig_core::completion::CompletionRequest;
+use rig_core::providers::gemini::Gemini;
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    // 1. Initialize provider from environment (GEMINI_API_KEY)
-    let client = Gemini::from_env()?;
+pub async fn prompt_gemini(preamble: &str, user_prompt: &str) -> Result<String> {
+    let model_name = "gemini-2.5-flash";
 
-    // 2. Select completion model with zero-cost abstractions
-    let model = client.completion("gemini-2.5-flash");
+    // 1. Initialize provider from GEMINI_API_KEY via rig-core reqwest transport
+    let client = match std::env::var("GEMINI_API_KEY") {
+        Ok(key) if !key.trim().is_empty() => Gemini::new(key.as_str()),
+        _ => Gemini::from_env()?,
+    };
 
-    // 3. Build type-safe agent with MCP tools
-    let agent = AgentBuilder::new(model)
-        .preamble("You are a technical project and engineering architect.")
-        .build();
+    // 2. Build completion request directly (no AgentBuilder in rig-core 0.47)
+    let mut request = CompletionRequest::new("${testPrompt.replace(/"/g, '\\"')}");
+    if !preamble.trim().is_empty() {
+        request = request.preamble(preamble);
+    }
 
-    // 4. Prompt agent
-    let response = agent.prompt("${testPrompt.replace(/"/g, '\\"')}").await?;
-    println!("Response: {}", response);
+    // 3. Start Send + 'static future & drop local handles before awaiting
+    let model = client.completion(model_name);
+    let call = model.call(request);
+    drop(model);
+    drop(client);
 
-    Ok(())
+    let response = call.await.map_err(|err| anyhow!("{err}"))?;
+    Ok(response.text())
 }`;
 
   const handleTestAgent = async () => {
