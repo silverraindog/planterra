@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   Download,
   ExternalLink,
   GitBranch,
@@ -9,6 +10,7 @@ import {
   Moon,
   Package,
   RefreshCw,
+  Server,
   Settings,
   SlidersHorizontal,
   Sun,
@@ -31,6 +33,14 @@ import {
   getGitHubUrls,
   normalizeGitHubRepo,
 } from '../services/githubService';
+import {
+  DEFAULT_OLLAMA_ENDPOINT,
+  OllamaConfig,
+  OllamaModelInfo,
+  fetchOllamaModels,
+  formatModelSize,
+  normalizeOllamaEndpoint,
+} from '../services/ollamaService';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -50,7 +60,11 @@ interface SettingsModalProps {
   onSetTheme: (next: 'dark' | 'light') => void;
   githubRepo: string;
   onUpdateGitHubRepo: (repo: string) => void;
-  initialSection?: 'region' | 'github';
+  ollamaConfig: OllamaConfig;
+  onUpdateOllamaConfig: (next: OllamaConfig) => void;
+  ollamaModels: OllamaModelInfo[];
+  onOllamaModelsLoaded: (models: OllamaModelInfo[]) => void;
+  initialSection?: 'region' | 'ollama' | 'github';
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -71,17 +85,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSetTheme,
   githubRepo,
   onUpdateGitHubRepo,
+  ollamaConfig,
+  onUpdateOllamaConfig,
+  ollamaModels,
+  onOllamaModelsLoaded,
   initialSection,
 }) => {
   const [isDetectingGps, setIsDetectingGps] = useState(false);
   const [detectionError, setDetectionError] = useState<string | null>(null);
+  const [ollamaInput, setOllamaInput] = useState(ollamaConfig.endpoint || DEFAULT_OLLAMA_ENDPOINT);
+  const [ollamaError, setOllamaError] = useState<string | null>(null);
+  const [isQueryingOllama, setIsQueryingOllama] = useState(false);
+  const [hasQueriedOllama, setHasQueriedOllama] = useState(ollamaModels.length > 0);
   const [repoInput, setRepoInput] = useState(githubRepo);
   const [repoError, setRepoError] = useState<string | null>(null);
   const [badgeError, setBadgeError] = useState<{ release: boolean; ci: boolean }>({ release: false, ci: false });
   const [latestRelease, setLatestRelease] = useState<GitHubLatestRelease | null>(null);
   const [isCheckingRelease, setIsCheckingRelease] = useState(false);
   const [releaseError, setReleaseError] = useState<string | null>(null);
+  const ollamaSectionRef = useRef<HTMLElement | null>(null);
   const githubSectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setOllamaInput(ollamaConfig.endpoint || DEFAULT_OLLAMA_ENDPOINT);
+    setOllamaError(null);
+  }, [ollamaConfig.endpoint]);
+
+  useEffect(() => {
+    if (ollamaModels.length > 0) setHasQueriedOllama(true);
+  }, [ollamaModels.length]);
 
   useEffect(() => {
     setRepoInput(githubRepo);
@@ -93,25 +125,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setDetectionError(null);
+    setOllamaError(null);
     setRepoError(null);
-    if (initialSection === 'github') {
-      const timer = setTimeout(() => {
-        githubSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 60);
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') onClose();
-      };
-      window.addEventListener('keydown', handleKeyDown);
-      return () => {
-        clearTimeout(timer);
-        window.removeEventListener('keydown', handleKeyDown);
-      };
-    }
+    const targetRef =
+      initialSection === 'github'
+        ? githubSectionRef
+        : initialSection === 'ollama'
+          ? ollamaSectionRef
+          : null;
+    const timer = targetRef
+      ? setTimeout(() => {
+          targetRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60)
+      : null;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isOpen, onClose, initialSection]);
 
   if (!isOpen) return null;
@@ -197,6 +231,75 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const ghUrls = getGitHubUrls(githubRepo);
 
+  const handleSaveOllamaEndpoint = (e: React.FormEvent) => {
+    e.preventDefault();
+    setOllamaError(null);
+    const trimmed = ollamaInput.trim();
+    if (!trimmed) {
+      onUpdateOllamaConfig({ endpoint: '', selectedModel: '' });
+      onOllamaModelsLoaded([]);
+      setHasQueriedOllama(false);
+      return;
+    }
+    const normalized = normalizeOllamaEndpoint(trimmed);
+    if (!normalized) {
+      setOllamaError('Enter a valid http:// or https:// endpoint (for example: http://localhost:11434).');
+      return;
+    }
+    const endpointChanged = normalized !== ollamaConfig.endpoint;
+    onUpdateOllamaConfig({
+      endpoint: normalized,
+      selectedModel: endpointChanged ? '' : ollamaConfig.selectedModel,
+    });
+    if (endpointChanged) {
+      onOllamaModelsLoaded([]);
+      setHasQueriedOllama(false);
+    }
+    setOllamaInput(normalized);
+  };
+
+  const handleQueryOllamaModels = async () => {
+    setOllamaError(null);
+    const candidate = ollamaInput.trim() || ollamaConfig.endpoint || DEFAULT_OLLAMA_ENDPOINT;
+    const normalized = normalizeOllamaEndpoint(candidate);
+    if (!normalized) {
+      setOllamaError('Enter a valid http:// or https:// endpoint (for example: http://localhost:11434).');
+      return;
+    }
+    const endpointChanged = normalized !== ollamaConfig.endpoint;
+    const baseSelected = endpointChanged ? '' : ollamaConfig.selectedModel;
+    if (endpointChanged || !ollamaConfig.endpoint) {
+      onUpdateOllamaConfig({ endpoint: normalized, selectedModel: baseSelected });
+    }
+    setOllamaInput(normalized);
+    setIsQueryingOllama(true);
+    try {
+      const models = await fetchOllamaModels(normalized);
+      onOllamaModelsLoaded(models);
+      setHasQueriedOllama(true);
+      const stillExists = baseSelected && models.some((m) => m.name === baseSelected);
+      if (models.length > 0 && !stillExists) {
+        onUpdateOllamaConfig({ endpoint: normalized, selectedModel: models[0].name });
+      } else if (models.length === 0 && baseSelected) {
+        onUpdateOllamaConfig({ endpoint: normalized, selectedModel: '' });
+      }
+    } catch (err: unknown) {
+      onOllamaModelsLoaded([]);
+      setHasQueriedOllama(false);
+      setOllamaError(err instanceof Error ? err.message : 'Unable to query Ollama models.');
+    } finally {
+      setIsQueryingOllama(false);
+    }
+  };
+
+  const handleClearOllama = () => {
+    setOllamaInput(DEFAULT_OLLAMA_ENDPOINT);
+    setOllamaError(null);
+    setHasQueriedOllama(false);
+    onOllamaModelsLoaded([]);
+    onUpdateOllamaConfig({ endpoint: '', selectedModel: '' });
+  };
+
   const handleSaveRepo = (e: React.FormEvent) => {
     e.preventDefault();
     setRepoError(null);
@@ -249,7 +352,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Settings
               </h2>
               <p className="text-xs text-stone-600 dark:text-stone-400">
-                Country, currency &amp; appearance
+                Region, appearance, local AI &amp; GitHub
               </p>
             </div>
           </div>
@@ -514,6 +617,157 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <Moon className="w-3.5 h-3.5" />
                 <span>Dark</span>
               </button>
+            </div>
+          </section>
+
+          {/* Local AI (Ollama) */}
+          <section
+            ref={ollamaSectionRef}
+            className="pt-5 border-t border-paper-200 dark:border-stone-800 space-y-3.5"
+            aria-labelledby="settings-ollama-heading"
+          >
+            <div>
+              <h3 id="settings-ollama-heading" className="text-sm font-semibold text-stone-900 dark:text-stone-100 flex items-center gap-1.5">
+                <Server className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                <span>Local AI (Ollama)</span>
+              </h3>
+              <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5">
+                Point directly to your local Ollama server to list installed models and pick a default for local testing.
+              </p>
+            </div>
+
+            <form onSubmit={handleSaveOllamaEndpoint} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={ollamaInput}
+                onChange={(e) => {
+                  setOllamaInput(e.target.value);
+                  if (ollamaError) setOllamaError(null);
+                }}
+                placeholder={DEFAULT_OLLAMA_ENDPOINT}
+                aria-label="Local Ollama endpoint URL"
+                className="flex-1 min-w-0 px-3 py-2 rounded-lg text-xs font-mono bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700 text-stone-900 dark:text-stone-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              />
+              <button
+                type="submit"
+                className="px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors shrink-0"
+              >
+                Save
+              </button>
+              {ollamaConfig.endpoint && (
+                <button
+                  type="button"
+                  onClick={handleClearOllama}
+                  className="px-2.5 py-2 rounded-lg text-xs font-medium text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-200 hover:bg-paper-200/70 dark:hover:bg-stone-800 transition-colors shrink-0"
+                >
+                  Clear
+                </button>
+              )}
+            </form>
+
+            <div className="rounded-xl bg-paper-100/90 dark:bg-stone-950/60 border border-paper-200 dark:border-stone-800 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="min-w-0">
+                  <span className="block text-[11px] text-stone-600 dark:text-stone-400">
+                    {ollamaConfig.endpoint ? 'Saved endpoint' : 'Not saved yet'}
+                  </span>
+                  <span className="block text-xs font-mono text-stone-800 dark:text-stone-200 truncate">
+                    {ollamaConfig.endpoint || ollamaInput.trim() || DEFAULT_OLLAMA_ENDPOINT}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleQueryOllamaModels()}
+                  disabled={isQueryingOllama}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 transition-colors disabled:opacity-50 shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 ${isQueryingOllama ? 'animate-spin' : ''}`} />
+                  <span>{isQueryingOllama ? 'Querying…' : 'Query Models'}</span>
+                </button>
+              </div>
+
+              {ollamaError && (
+                <p role="alert" className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                  {ollamaError}
+                </p>
+              )}
+
+              {ollamaModels.length > 0 ? (
+                <div className="pt-2 border-t border-paper-200 dark:border-stone-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-stone-600 dark:text-stone-400">
+                    <span>
+                      {ollamaModels.length} {ollamaModels.length === 1 ? 'model' : 'models'} available
+                    </span>
+                    {ollamaConfig.selectedModel && (
+                      <span className="font-mono text-emerald-700 dark:text-emerald-400 truncate max-w-[60%]">
+                        Selected: {ollamaConfig.selectedModel}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5 max-h-48 overflow-y-auto" role="radiogroup" aria-label="Available Ollama models">
+                    {ollamaModels.map((model) => {
+                      const isSelected = ollamaConfig.selectedModel === model.name;
+                      const meta = [model.parameterSize, model.quantizationLevel, model.family].filter(Boolean).join(' · ');
+                      return (
+                        <button
+                          key={model.name}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          onClick={() =>
+                            onUpdateOllamaConfig({
+                              endpoint: ollamaConfig.endpoint || normalizeOllamaEndpoint(ollamaInput) || DEFAULT_OLLAMA_ENDPOINT,
+                              selectedModel: model.name,
+                            })
+                          }
+                          className={`w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                            isSelected
+                              ? 'bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-500 text-stone-900 dark:text-stone-100'
+                              : 'bg-white dark:bg-stone-900 border-paper-200 dark:border-stone-800 hover:border-emerald-400 text-stone-800 dark:text-stone-200'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`w-4 h-4 rounded-sm flex items-center justify-center shrink-0 border ${
+                                isSelected
+                                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                                  : 'border-paper-300 dark:border-stone-700'
+                              }`}
+                            >
+                              {isSelected && <Check className="w-3 h-3" />}
+                            </span>
+                            <div className="min-w-0">
+                              <span className="block font-mono text-[11px] font-medium truncate">{model.name}</span>
+                              {meta && (
+                                <span className="block text-[10px] text-stone-500 dark:text-stone-400 truncate">{meta}</span>
+                              )}
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-mono tabular-nums text-stone-500 dark:text-stone-400 shrink-0">
+                            {formatModelSize(model.size)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : hasQueriedOllama && !ollamaError ? (
+                <p className="pt-2 border-t border-paper-200 dark:border-stone-800 text-[11px] text-stone-600 dark:text-stone-400">
+                  No models returned by Ollama yet. Pull one locally (for example, <code className="font-mono">ollama pull llama3.2</code>) and click Query Models again.
+                </p>
+              ) : (
+                <p className="text-[11px] text-stone-500 dark:text-stone-400 leading-relaxed">
+                  {ollamaConfig.selectedModel ? (
+                    <>
+                      Saved model: <code className="font-mono text-stone-700 dark:text-stone-300">{ollamaConfig.selectedModel}</code>. Click Query Models to refresh from <code className="font-mono">/api/tags</code>.
+                    </>
+                  ) : (
+                    <>
+                      Requests run directly from your browser or desktop app to <code className="font-mono">/api/tags</code>.
+                    </>
+                  )}
+                </p>
+              )}
             </div>
           </section>
 

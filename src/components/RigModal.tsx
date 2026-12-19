@@ -7,24 +7,46 @@ import {
   Check,
   Copy,
   Play,
-  Layers,
-  Sparkles,
-  Server
+  RefreshCw,
+  Settings,
 } from 'lucide-react';
 import { fetchRigStatus, callMCPMethod } from '../services/geminiService';
+import {
+  DEFAULT_OLLAMA_ENDPOINT,
+  OllamaConfig,
+  OllamaModelInfo,
+  fetchOllamaModels,
+  normalizeOllamaEndpoint,
+  promptOllamaModel,
+} from '../services/ollamaService';
 import { RigProviderStatus } from '../types/project';
 
 interface RigModalProps {
   isOpen: boolean;
   onClose: () => void;
+  ollamaConfig?: OllamaConfig;
+  onUpdateOllamaConfig?: (next: OllamaConfig) => void;
+  ollamaModels?: OllamaModelInfo[];
+  onOllamaModelsLoaded?: (models: OllamaModelInfo[]) => void;
+  onOpenOllamaSettings?: () => void;
 }
 
-export const RigModal: React.FC<RigModalProps> = ({ isOpen, onClose }) => {
+export const RigModal: React.FC<RigModalProps> = ({
+  isOpen,
+  onClose,
+  ollamaConfig = { endpoint: '', selectedModel: '' },
+  onUpdateOllamaConfig,
+  ollamaModels = [],
+  onOllamaModelsLoaded,
+  onOpenOllamaSettings,
+}) => {
   const [status, setStatus] = useState<RigProviderStatus | null>(null);
   const [selectedProvider, setSelectedProvider] = useState<string>('gemini');
   const [testPrompt, setTestPrompt] = useState<string>('Explain optimal material tolerances and weatherproofing steps for outdoor timber.');
   const [testResult, setTestResult] = useState<any>(null);
   const [isRunning, setIsRunning] = useState(false);
+  const [isQueryingOllama, setIsQueryingOllama] = useState(false);
+  const [ollamaError, setOllamaError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
   useEffect(() => {
@@ -65,10 +87,57 @@ pub async fn prompt_gemini(preamble: &str, user_prompt: &str) -> Result<String> 
     Ok(response.text())
 }`;
 
+  const activeOllamaEndpoint = ollamaConfig.endpoint || DEFAULT_OLLAMA_ENDPOINT;
+
+  const handleQueryOllama = async () => {
+    const normalized = normalizeOllamaEndpoint(activeOllamaEndpoint);
+    if (!normalized) {
+      setOllamaError('Configure a valid Ollama endpoint in Settings first.');
+      return;
+    }
+    setIsQueryingOllama(true);
+    setOllamaError(null);
+    try {
+      const models = await fetchOllamaModels(normalized);
+      onOllamaModelsLoaded?.(models);
+      if (!ollamaConfig.endpoint || (models.length > 0 && !models.some((m) => m.name === ollamaConfig.selectedModel))) {
+        onUpdateOllamaConfig?.({
+          endpoint: normalized,
+          selectedModel: models[0]?.name || '',
+        });
+      }
+      if (models.length === 0) {
+        setOllamaError('Connected to Ollama, but no models are installed yet.');
+      }
+    } catch (err: unknown) {
+      setOllamaError(err instanceof Error ? err.message : 'Unable to query Ollama models.');
+    } finally {
+      setIsQueryingOllama(false);
+    }
+  };
+
   const handleTestAgent = async () => {
     setIsRunning(true);
     setTestResult(null);
     try {
+      if (selectedProvider === 'ollama') {
+        const result = await promptOllamaModel(
+          activeOllamaEndpoint,
+          ollamaConfig.selectedModel || ollamaModels[0]?.name || '',
+          testPrompt,
+          'You are the PlanTerra engineering assistant. Reply concisely with practical engineering guidance.',
+        );
+        setTestResult({
+          content: [{ type: 'text', text: result.text }],
+          providerInfo: {
+            provider: 'ollama',
+            endpoint: activeOllamaEndpoint,
+            model: result.model,
+            ...(typeof result.totalDurationMs === 'number' ? { durationMs: result.totalDurationMs } : {}),
+          },
+        });
+        return;
+      }
       const res = await callMCPMethod('tools/call', {
         name: 'rig_provider_agent',
         arguments: {
@@ -77,8 +146,8 @@ pub async fn prompt_gemini(preamble: &str, user_prompt: &str) -> Result<String> 
         },
       });
       setTestResult(res);
-    } catch (err: any) {
-      setTestResult({ error: err.message });
+    } catch (err: unknown) {
+      setTestResult({ error: err instanceof Error ? err.message : 'Request failed.' });
     } finally {
       setIsRunning(false);
     }
@@ -177,13 +246,25 @@ pub async fn prompt_gemini(preamble: &str, user_prompt: &str) -> Result<String> 
                       </span>
                     )}
                   </div>
-                  <p className="text-[11px] text-stone-600 dark:text-stone-400 leading-relaxed mb-2">{p.description}</p>
+                  <p className="text-[11px] text-stone-600 dark:text-stone-400 leading-relaxed mb-2">
+                    {p.id === 'ollama' && ollamaConfig.endpoint
+                      ? `Endpoint: ${ollamaConfig.endpoint}`
+                      : p.description}
+                  </p>
                   <div className="flex flex-wrap gap-1">
-                    {p.models.map((m) => (
+                    {(p.id === 'ollama' && ollamaModels.length > 0
+                      ? ollamaModels.slice(0, 6).map((m) => m.name)
+                      : p.models
+                    ).map((m) => (
                       <span key={m} className="px-1.5 py-0.5 rounded bg-paper-100 dark:bg-stone-900 text-[10px] font-mono text-stone-700 dark:text-stone-400 border border-paper-300 dark:border-stone-800">
                         {m}
                       </span>
                     ))}
+                    {p.id === 'ollama' && ollamaModels.length > 6 && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono text-stone-500 dark:text-stone-400">
+                        +{ollamaModels.length - 6} more
+                      </span>
+                    )}
                   </div>
                 </div>
               ))}
@@ -196,6 +277,60 @@ pub async fn prompt_gemini(preamble: &str, user_prompt: &str) -> Result<String> 
               <Play className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
               Test Rig Agent Pipeline ({selectedProvider})
             </h3>
+            {selectedProvider === 'ollama' && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <select
+                  aria-label="Ollama model"
+                  value={ollamaConfig.selectedModel}
+                  onChange={(e) =>
+                    onUpdateOllamaConfig?.({
+                      endpoint: activeOllamaEndpoint,
+                      selectedModel: e.target.value,
+                    })
+                  }
+                  className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg font-mono text-xs bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-600"
+                >
+                  {ollamaModels.length === 0 ? (
+                    <option value={ollamaConfig.selectedModel || ''}>
+                      {ollamaConfig.selectedModel || 'Query Ollama to load models…'}
+                    </option>
+                  ) : (
+                    ollamaModels.map((m) => (
+                      <option key={m.name} value={m.name}>
+                        {m.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void handleQueryOllama()}
+                  disabled={isQueryingOllama}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-paper-200 dark:bg-stone-900 dark:hover:bg-stone-800 border border-paper-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 font-medium disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isQueryingOllama ? 'animate-spin' : ''}`} />
+                  <span>{isQueryingOllama ? 'Querying…' : 'Query Models'}</span>
+                </button>
+                {onOpenOllamaSettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenOllamaSettings();
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-amber-800 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-950/50 font-medium"
+                  >
+                    <Settings className="w-3 h-3" />
+                    <span>Endpoint</span>
+                  </button>
+                )}
+              </div>
+            )}
+            {selectedProvider === 'ollama' && ollamaError && (
+              <p role="alert" className="text-[11px] text-amber-800 dark:text-amber-300">
+                {ollamaError}
+              </p>
+            )}
             <textarea
               rows={2}
               value={testPrompt}
@@ -210,7 +345,7 @@ pub async fn prompt_gemini(preamble: &str, user_prompt: &str) -> Result<String> 
                 className="flex items-center gap-1.5 px-4 py-1.5 bg-amber-500 hover:bg-amber-400 dark:bg-amber-600 dark:hover:bg-amber-500 text-stone-950 font-bold rounded-lg text-xs transition-colors disabled:opacity-50"
               >
                 <Play className="w-3 h-3 fill-current" />
-                <span>{isRunning ? 'Running Rig Pipeline...' : 'Test via Rig.rs'}</span>
+                <span>{isRunning ? 'Running…' : selectedProvider === 'ollama' ? 'Test via Ollama' : 'Test via Rig.rs'}</span>
               </button>
             </div>
 

@@ -45,6 +45,12 @@ import {
   loadGitHubRepo,
   saveGitHubRepo,
 } from './services/githubService';
+import {
+  OllamaConfig,
+  OllamaModelInfo,
+  loadOllamaConfig,
+  saveOllamaConfig,
+} from './services/ollamaService';
 
 const THEME_STORAGE_KEY = 'planterra_theme';
 export type AppTheme = 'dark' | 'light';
@@ -136,8 +142,10 @@ export default function App() {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isRefineModalOpen, setIsRefineModalOpen] = useState(false);
   const [requestedTab, setRequestedTab] = useState<{ tab: JumpTab; nonce: number } | null>(null);
-  const [settingsSection, setSettingsSection] = useState<'region' | 'github'>('region');
+  const [settingsSection, setSettingsSection] = useState<'region' | 'ollama' | 'github'>('region');
   const [githubRepo, setGithubRepo] = useState<string>(() => loadGitHubRepo());
+  const [ollamaConfig, setOllamaConfig] = useState<OllamaConfig>(() => loadOllamaConfig());
+  const [ollamaModels, setOllamaModels] = useState<OllamaModelInfo[]>([]);
   const [footerBadgeFailed, setFooterBadgeFailed] = useState(false);
 
   // Per-project Undo / Redo History Stacks (capped at 40 snapshots each)
@@ -183,7 +191,11 @@ export default function App() {
     setFooterBadgeFailed(false);
   }, []);
 
-  const openSettingsTo = useCallback((section: 'region' | 'github' = 'region') => {
+  const handleUpdateOllamaConfig = useCallback((nextConfig: OllamaConfig) => {
+    setOllamaConfig(saveOllamaConfig(nextConfig));
+  }, []);
+
+  const openSettingsTo = useCallback((section: 'region' | 'ollama' | 'github' = 'region') => {
     setSettingsSection(section);
     setIsSettingsModalOpen(true);
   }, []);
@@ -769,6 +781,11 @@ export default function App() {
       <RigModal
         isOpen={isRigModalOpen}
         onClose={() => setIsRigModalOpen(false)}
+        ollamaConfig={ollamaConfig}
+        onUpdateOllamaConfig={handleUpdateOllamaConfig}
+        ollamaModels={ollamaModels}
+        onOllamaModelsLoaded={setOllamaModels}
+        onOpenOllamaSettings={() => openSettingsTo('ollama')}
       />
 
       <TauriModal
@@ -855,6 +872,10 @@ export default function App() {
         onSetTheme={setTheme}
         githubRepo={githubRepo}
         onUpdateGitHubRepo={handleUpdateGitHubRepo}
+        ollamaConfig={ollamaConfig}
+        onUpdateOllamaConfig={handleUpdateOllamaConfig}
+        ollamaModels={ollamaModels}
+        onOllamaModelsLoaded={setOllamaModels}
         initialSection={settingsSection}
       />
 
