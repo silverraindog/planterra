@@ -105,3 +105,60 @@ export async function fetchRigStatus(): Promise<RigProviderStatus> {
   if (!res.ok) throw new Error('Failed to fetch Rig.rs provider status');
   return await res.json();
 }
+
+export interface ProjectRefinementResult {
+  source: 'gemini' | 'heuristic';
+  rationale: string;
+  constructionGuide: string[];
+  tipsAndPitfalls: string[];
+  components: Array<{
+    name: string;
+    type: string;
+    primaryWindowOrPhase: string;
+    secondaryWindowOrPhase?: string;
+    maintenanceWindow?: string;
+    specifications: string;
+    spacingOrQuantity: string;
+    notes: string;
+  }>;
+  materials: Array<{
+    item: string;
+    category: string;
+    quantity: string;
+    estimatedCost: number;
+    supplierOrSource?: string;
+  }>;
+  maintenanceTasks: Array<{
+    title: string;
+    season: 'Spring' | 'Summer' | 'Autumn' | 'Winter' | 'Year-round';
+    frequency: string;
+    instructions: string;
+    priority: 'High' | 'Medium' | 'Low';
+    targetMonth?: string;
+  }>;
+  risks: Array<{
+    title: string;
+    description?: string;
+    severity: 'Low' | 'Medium' | 'High' | 'Critical';
+    category?: string;
+    mitigation?: string;
+  }>;
+}
+
+export async function refineProjectWithAI(params: {
+  project: Project;
+  focus: string;
+  instruction: string;
+}): Promise<ProjectRefinementResult> {
+  const res = await fetch('/api/project/refine', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json().catch(() => ({ error: 'Failed to refine project.' }));
+  if (!res.ok) {
+    throw new Error(data.error || `Server responded with ${res.status}`);
+  }
+  return data as ProjectRefinementResult;
+}
+

@@ -16,7 +16,13 @@ import {
   Sun,
   Moon,
   Settings,
-  Briefcase
+  Briefcase,
+  Search,
+  Undo2,
+  Redo2,
+  Menu,
+  X,
+  Copy
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 
@@ -41,6 +47,12 @@ interface HeaderProps {
   onToggleTheme: () => void;
   onOpenSettingsModal: () => void;
   onOpenPortfolioModal?: () => void;
+  onOpenCommandPalette?: () => void;
+  onDuplicateActiveProject?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -64,9 +76,16 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleTheme,
   onOpenSettingsModal,
   onOpenPortfolioModal,
+  onOpenCommandPalette,
+  onDuplicateActiveProject,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
 }) => {
   const [showProjectsDropdown, setShowProjectsDropdown] = useState(false);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
   const isDark = theme === 'dark';
 
   return (
@@ -178,6 +197,50 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Center/Right Action Controls */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Quick Search / Command Palette */}
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              aria-label="Search projects and commands (Ctrl+K)"
+              title="Search across all projects & commands (Ctrl/Cmd+K)"
+              className="flex items-center gap-1.5 bg-white hover:bg-paper-200/70 dark:bg-stone-800 dark:hover:bg-stone-700/80 border border-paper-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 text-xs px-2.5 py-1.5 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+              <Search className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span className="hidden md:inline">Search</span>
+              <kbd className="hidden xl:inline-block ml-0.5 px-1 py-0.2 rounded bg-paper-200 dark:bg-stone-900 border border-paper-300 dark:border-stone-700 text-[10px] font-mono text-stone-500 dark:text-stone-400">
+                ⌘K
+              </kbd>
+            </button>
+          )}
+
+          {/* Undo / Redo History */}
+          {(onUndo || onRedo) && (
+            <div className="hidden sm:flex items-center rounded-lg border border-paper-300 dark:border-stone-700 bg-white dark:bg-stone-800 overflow-hidden shrink-0">
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={onUndo}
+                aria-label="Undo last project edit (Ctrl+Z)"
+                title="Undo last project edit (Ctrl/Cmd+Z)"
+                className="p-1.5 text-stone-700 dark:text-stone-300 hover:bg-paper-200/70 dark:hover:bg-stone-700 disabled:opacity-35 disabled:pointer-events-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <span className="w-px h-4 bg-paper-300 dark:bg-stone-700" aria-hidden="true" />
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={onRedo}
+                aria-label="Redo project edit (Ctrl+Shift+Z)"
+                title="Redo project edit (Ctrl/Cmd+Shift+Z)"
+                className="p-1.5 text-stone-700 dark:text-stone-300 hover:bg-paper-200/70 dark:hover:bg-stone-700 disabled:opacity-35 disabled:pointer-events-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Portfolio Overview Button */}
           {onOpenPortfolioModal && (
             <button
@@ -396,8 +459,104 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="hidden sm:inline">Connect Drive</span>
             </button>
           )}
+          {/* Mobile Tools Menu Toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              setShowProjectsDropdown(false);
+              setShowUserDropdown(false);
+              setShowMobileMenu((v) => !v);
+            }}
+            aria-label={showMobileMenu ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-expanded={showMobileMenu}
+            className="lg:hidden inline-flex h-8 w-8 items-center justify-center rounded-lg border border-paper-300 bg-white text-stone-700 hover:bg-paper-200/70 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-300 dark:hover:bg-stone-700/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 shrink-0"
+          >
+            {showMobileMenu ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+          </button>
         </div>
       </div>
+
+      {/* Responsive Mobile Drawer Menu */}
+      {showMobileMenu && (
+        <div className="lg:hidden border-t border-paper-300 dark:border-stone-800 bg-paper-50 dark:bg-stone-900 px-4 py-3 space-y-2 shadow-lg">
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            {onUndo && (
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={() => { onUndo(); setShowMobileMenu(false); }}
+                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 disabled:opacity-40"
+              >
+                <Undo2 className="w-3.5 h-3.5 text-stone-600 dark:text-stone-400" />
+                <span>Undo</span>
+              </button>
+            )}
+            {onRedo && (
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={() => { onRedo(); setShowMobileMenu(false); }}
+                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 disabled:opacity-40"
+              >
+                <Redo2 className="w-3.5 h-3.5 text-stone-600 dark:text-stone-400" />
+                <span>Redo</span>
+              </button>
+            )}
+            {onOpenPortfolioModal && (
+              <button
+                type="button"
+                onClick={() => { onOpenPortfolioModal(); setShowMobileMenu(false); }}
+                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700"
+              >
+                <Briefcase className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                <span>Portfolio</span>
+              </button>
+            )}
+            {onDuplicateActiveProject && activeProject && (
+              <button
+                type="button"
+                onClick={() => { onDuplicateActiveProject(); setShowMobileMenu(false); }}
+                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700"
+              >
+                <Copy className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                <span>Duplicate</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => { onOpenSQLModal(); setShowMobileMenu(false); }}
+              className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700"
+            >
+              <Database className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span>SQLite</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { onOpenMCPModal(); setShowMobileMenu(false); }}
+              className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700"
+            >
+              <Terminal className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span>MCP Tools</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { onOpenRigModal(); setShowMobileMenu(false); }}
+              className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700"
+            >
+              <Cpu className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span>Rig.rs</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { onOpenTauriModal(); setShowMobileMenu(false); }}
+              className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700"
+            >
+              <Monitor className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-400" />
+              <span>Tauri Hub</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {driveSyncSuccess && (
         <div className="bg-emerald-50 dark:bg-emerald-950/90 border-t border-b border-emerald-200 dark:border-emerald-800/80 px-4 py-1.5 text-[11px] text-emerald-800 dark:text-emerald-300 flex items-center justify-between">

@@ -17,68 +17,21 @@ import {
   Cpu
 } from 'lucide-react';
 
+import { PROJECT_TEMPLATES, ProjectTemplateDefinition } from '../services/projectTemplatesService';
+
 interface NewProjectModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSubmit: (params: GenerateProjectParams) => Promise<void>;
+  onCreateFromTemplate?: (template: ProjectTemplateDefinition, overrides: { location: string; timezone: string; hemisphere: 'Northern' | 'Southern' }) => Promise<void> | void;
   isGenerating: boolean;
 }
-
-const TEMPLATES = [
-  {
-    name: 'Timber Frame Workshop & Storage Shed',
-    category: 'Carpentry & Workshop',
-    description: 'A 12x16 ft insulated timber-frame workshop with heavy-duty workbench, dust extraction ducting, French cleat tool walls, and weather-sealed double doors.',
-    dimensions: '12 ft x 16 ft (192 sq ft footprint, 10 ft ridge height)',
-    environmentConditions: 'Outdoor gravel pad footer / partially shaded site',
-    primaryMedium: 'Rough-sawn Douglas Fir, 2x6 framing, galvanized hardware'
-  },
-  {
-    name: 'Off-Grid 5kW Solar & LiFePO4 Battery Setup',
-    category: 'Renewable Energy & Solar',
-    description: 'Ground-mounted 5kW bifacial photovoltaic array connected to an MPPT hybrid inverter and 48V 200Ah lithium iron phosphate battery bank for independent workshop power.',
-    dimensions: '12 panels (approx. 24 ft x 12 ft ground rack footprint)',
-    environmentConditions: 'Full Sun (unobstructed southern/northern sky view)',
-    primaryMedium: 'Anodized aluminum racking, copper wiring, LiFePO4 cells'
-  },
-  {
-    name: 'Rainwater Harvesting & Multi-Stage Filtration',
-    category: 'Rainwater & Greywater',
-    description: 'A 1,500-gallon gravity-fed roof catchment system with first-flush diverter, vortex pre-filter, sediment cascade, and 12V pressure pump for irrigation and workshop supply.',
-    dimensions: '3x 500-gallon food-grade IBC totes on reinforced cinder block plinth',
-    environmentConditions: 'Sheltered north/south wall adjacent to roof guttering',
-    primaryMedium: 'Food-grade polyethylene tanks, 3-inch PVC piping, sediment filters'
-  },
-  {
-    name: 'Natural Wildlife Ecosystem Pond & Bog',
-    category: 'Pond & Water Feature',
-    description: 'A 14x20 ft natural pond with rock waterfall aeration, multi-tier marginal bog shelves, and shallow pebble beach to support local biodiversity.',
-    dimensions: '14 ft x 20 ft, depth graduated from 6 in to 32 in',
-    environmentConditions: 'Partial Shade (4-6 hours direct sun)',
-    primaryMedium: '45-mil EPDM membrane, granite coping boulders, aquatic compost'
-  },
-  {
-    name: 'Permaculture Raised Bed Kitchen Guild',
-    category: 'Garden & Agriculture',
-    description: 'Modular cedar raised beds utilizing companion planting guilds with automated drip irrigation, organic composting, and vertical trellis netting.',
-    dimensions: '4 beds @ 4x8 ft each (128 sq ft total)',
-    environmentConditions: 'Full Sun (6+ hours)',
-    primaryMedium: 'Aged cedar timber, organic worm compost, rich loam'
-  },
-  {
-    name: 'Automated Aquaponics & Indoor Grow Microclimate',
-    category: 'Custom Maker & Engineering',
-    description: 'Closed-loop flood-and-drain aquaponics system pairing tilapia/carp tank with expanded clay pebble grow beds, siphon plumbing, and full-spectrum LED lighting.',
-    dimensions: '8 ft x 4 ft indoor / greenhouse footprint',
-    environmentConditions: 'Insulated indoor space or unheated greenhouse (18-24°C)',
-    primaryMedium: 'HDPE reservoir tanks, expanded clay hydroton, bell siphon plumbing'
-  }
-];
 
 export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   isOpen,
   onClose,
   onSubmit,
+  onCreateFromTemplate,
   isGenerating,
 }) => {
   const [name, setName] = useState('');
@@ -125,7 +78,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleApplyTemplate = (tmpl: typeof TEMPLATES[0]) => {
+  const handleApplyTemplate = (tmpl: ProjectTemplateDefinition) => {
     setName(tmpl.name);
     setCategory(tmpl.category);
     setDescription(tmpl.description);
@@ -240,25 +193,61 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
-            {/* Quick Inspiration Presets across domains */}
+            {/* Curated Project Templates (Instant Start or AI Preset) */}
             <div>
-              <label className="text-xs font-semibold text-stone-800 dark:text-stone-300 mb-2 flex items-center gap-1.5">
-                <Wand2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                Inspiration Presets (Any Domain / Ambiguous)
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {TEMPLATES.map((tmpl, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => handleApplyTemplate(tmpl)}
-                    className="p-2.5 text-left rounded-xl bg-white hover:bg-paper-100 dark:bg-stone-800/70 dark:hover:bg-stone-700/70 border border-paper-300 dark:border-stone-700/80 hover:border-emerald-500/60 transition-all text-xs group"
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <label className="text-xs font-semibold text-stone-800 dark:text-stone-300 flex items-center gap-1.5">
+                  <Wand2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  Starter Project Templates
+                </label>
+                <span className="text-[10px] text-stone-500 dark:text-stone-400">
+                  Launch instantly or load into AI form
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {PROJECT_TEMPLATES.map((tmpl) => (
+                  <div
+                    key={tmpl.id}
+                    className="p-2.5 rounded-xl bg-white dark:bg-stone-800/70 border border-paper-300 dark:border-stone-700/80 hover:border-emerald-500/60 transition-all text-xs flex flex-col justify-between gap-2"
                   >
-                    <div className="font-semibold text-stone-800 dark:text-stone-200 group-hover:text-emerald-700 dark:group-hover:text-emerald-300 truncate">
-                      {tmpl.name}
+                    <div>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-semibold text-stone-800 dark:text-stone-200 truncate">
+                          {tmpl.name}
+                        </span>
+                        <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-paper-200/80 dark:bg-stone-750 text-stone-600 dark:text-stone-300 shrink-0">
+                          {tmpl.badge}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-stone-500 dark:text-stone-400 mt-0.5">
+                        {tmpl.components.length} components · {tmpl.materials.length} materials · {tmpl.risks.length} risks
+                      </div>
                     </div>
-                    <div className="text-[10px] text-stone-600 dark:text-stone-400 mt-0.5 truncate">{tmpl.category}</div>
-                  </button>
+                    <div className="flex items-center gap-1.5 pt-1 border-t border-paper-200 dark:border-stone-700/60">
+                      {onCreateFromTemplate && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onCreateFromTemplate(tmpl, {
+                              location: location || 'Local Climate',
+                              timezone: timezone || 'UTC',
+                              hemisphere,
+                            })
+                          }
+                          className="flex-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold transition-colors"
+                        >
+                          Use Template
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleApplyTemplate(tmpl)}
+                        className="px-2 py-1 rounded-lg bg-paper-100 hover:bg-paper-200 dark:bg-stone-750 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 text-[10px] font-medium transition-colors"
+                      >
+                        Fill AI
+                      </button>
+                    </div>
+                  </div>
                 ))}
               </div>
             </div>

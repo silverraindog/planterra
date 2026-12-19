@@ -73,7 +73,8 @@ import {
   ShieldAlert,
   Edit3,
   X,
-  Flag
+  Flag,
+  Sparkles
 } from 'lucide-react';
 import { executeRawQuery, exportDatabaseBinary, importDatabaseBinary } from '../services/sqliteService';
 import { callMCPMethod } from '../services/geminiService';
@@ -88,6 +89,9 @@ interface ProjectTabsProps {
   onOpenRigModal?: () => void;
   onOpenExportModal?: () => void;
   onOpenSettingsModal?: () => void;
+  onOpenRefineModal?: () => void;
+  onDuplicateProject?: () => void;
+  requestedTab?: { tab: 'overview' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'; nonce: number } | null;
   onNotify?: (message: string, tone?: ToastTone, title?: string) => void;
   onConfirm?: (options: ConfirmDialogOptions) => Promise<boolean>;
 }
@@ -102,10 +106,23 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   onOpenRigModal,
   onOpenExportModal,
   onOpenSettingsModal,
+  onOpenRefineModal,
+  onDuplicateProject,
+  requestedTab,
   onNotify,
   onConfirm,
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    if (requestedTab?.tab) {
+      setActiveTab(requestedTab.tab);
+      requestAnimationFrame(() => {
+        tabRefs.current[requestedTab.tab]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      });
+    }
+  }, [requestedTab]);
   const [weatherForecast, setWeatherForecast] = useState<WeatherForecast | null>(null);
   const [showEditProjectModal, setShowEditProjectModal] = useState(false);
   const [editProjectForm, setEditProjectForm] = useState({
@@ -835,30 +852,54 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {onOpenRefineModal && (
+              <button
+                type="button"
+                onClick={onOpenRefineModal}
+                className="flex items-center gap-1.5 px-3 py-2 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 rounded-xl text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                title="Expand this project plan with AI suggestions"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span>AI Refine</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowEditProjectModal(true)}
-              className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-750 text-stone-800 dark:text-stone-200 border border-paper-300 dark:border-stone-700 rounded-xl text-xs font-medium transition-colors"
+              className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-750 text-stone-800 dark:text-stone-200 border border-paper-300 dark:border-stone-700 rounded-xl text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               title="Edit project details and metadata"
             >
               <Edit3 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
               <span>Edit Details</span>
             </button>
+            {onDuplicateProject && (
+              <button
+                type="button"
+                onClick={onDuplicateProject}
+                className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-750 text-stone-800 dark:text-stone-200 border border-paper-300 dark:border-stone-700 rounded-xl text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                title="Duplicate this project"
+              >
+                <Copy className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                <span className="hidden sm:inline">Duplicate</span>
+              </button>
+            )}
             <button
+              type="button"
               onClick={onOpenExportModal}
-              className="flex items-center gap-1.5 px-3 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-600/20 dark:shadow-emerald-950/40 transition-all hover:scale-[1.02] active:scale-[0.98]"
-              title="Export Report to Markdown or PDF"
+              className="flex items-center gap-1.5 px-3 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-600/20 dark:shadow-emerald-950/40 transition-all hover:scale-[1.02] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              title="Export Report to Markdown, PDF, Release Notes, or Calendar (.ics)"
             >
               <FileDown className="w-3.5 h-3.5" />
-              <span>Export Report</span>
+              <span>Export</span>
             </button>
             <button
+              type="button"
               onClick={onOpenDriveModal}
-              className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-750 text-sky-700 dark:text-sky-400 border border-paper-300 dark:border-stone-700 rounded-xl text-xs font-medium transition-colors"
+              className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-750 text-sky-700 dark:text-sky-400 border border-paper-300 dark:border-stone-700 rounded-xl text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Drive Sync</span>
+              <span className="hidden sm:inline">Drive Sync</span>
             </button>
             <button
               type="button"
@@ -942,8 +983,29 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
         </div>
       </div>
 
-      {/* Navigation Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none border-b border-paper-300 dark:border-stone-800">
+      {/* Navigation Tabs (Accessible keyboard navigation + smooth mobile snap scrolling) */}
+      <div
+        role="tablist"
+        aria-label="Project workspace sections"
+        onKeyDown={(e) => {
+          const ids = ['overview', 'tables', 'budget', 'photos', 'layout', 'gantt', 'schedule', 'maintenance', 'risks', 'guide', 'sqlite', 'mcp', 'rig', 'tauri'] as const;
+          const idx = ids.indexOf(activeTab);
+          let nextIdx = -1;
+          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % ids.length;
+          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + ids.length) % ids.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = ids.length - 1;
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            const nextId = ids[nextIdx];
+            setActiveTab(nextId);
+            const btn = tabRefs.current[nextId];
+            btn?.focus();
+            btn?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+          }
+        }}
+        className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto snap-x snap-mandatory pb-1 scrollbar-none border-b border-paper-300 dark:border-stone-800 -mx-1 px-1"
+      >
         {[
           { id: 'overview', label: 'Overview & Visuals', icon: FileText },
           { id: 'tables', label: 'Tables & BOM', icon: Table, count: `${componentsList.length + project.materials.length}` },
@@ -990,8 +1052,13 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           return (
             <button
               key={tab.id}
+              ref={(el) => { tabRefs.current[tab.id] = el; }}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              tabIndex={isActive ? 0 : -1}
               onClick={() => setActiveTab(tab.id as any)}
-              className={`flex items-center gap-2 px-3.5 py-2.5 rounded-t-xl text-xs font-semibold whitespace-nowrap transition-all border-b-2 ${
+              className={`snap-start flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-2.5 rounded-t-xl text-xs font-semibold whitespace-nowrap transition-all border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${
                 isActive
                   ? 'bg-paper-50 dark:bg-stone-800/80 text-emerald-700 dark:text-emerald-400 border-emerald-600 dark:border-emerald-500 shadow-sm'
                   : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200 hover:bg-paper-200/70 dark:hover:bg-stone-850/50 border-transparent'

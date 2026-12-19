@@ -11,7 +11,15 @@ import { ExportReportModal } from './components/ExportReportModal';
 import { SettingsModal } from './components/SettingsModal';
 import { SQLiteModal } from './components/SQLiteModal';
 import { PortfolioOverviewModal } from './components/PortfolioOverviewModal';
+import { CommandPaletteModal, JumpTab } from './components/CommandPaletteModal';
+import { AIRefineModal } from './components/AIRefineModal';
 import { ConfirmDialog, ConfirmDialogOptions, ToastContainer, ToastItem, ToastTone } from './components/FeedbackUI';
+import {
+  ProjectTemplateDefinition,
+  duplicateProject,
+  instantiateProjectFromTemplate,
+} from './services/projectTemplatesService';
+import { downloadProjectIcsCalendar } from './services/calendarExportService';
 import {
   initSQLite,
   getAllProjectsFromSQLite,
@@ -125,9 +133,15 @@ export default function App() {
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [isSQLModalOpen, setIsSQLModalOpen] = useState(false);
   const [isPortfolioModalOpen, setIsPortfolioModalOpen] = useState(false);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [isRefineModalOpen, setIsRefineModalOpen] = useState(false);
+  const [requestedTab, setRequestedTab] = useState<{ tab: JumpTab; nonce: number } | null>(null);
   const [settingsSection, setSettingsSection] = useState<'region' | 'github'>('region');
   const [githubRepo, setGithubRepo] = useState<string>(() => loadGitHubRepo());
   const [footerBadgeFailed, setFooterBadgeFailed] = useState(false);
+
+  // Per-project Undo / Redo History Stacks (capped at 40 snapshots each)
+  const [historyMap, setHistoryMap] = useState<Record<string, { past: Project[]; future: Project[] }>>({});
 
   // In-app Toast notifications & accessible Confirm Dialog
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -244,15 +258,175 @@ export default function App() {
     }
   };
 
-  // Update Project changes (components, materials, tasks) in SQLite and React state
-  const handleUpdateProject = async (updated: Project) => {
+  // Update Project changes (components, materials, tasks, etc.) with Undo/Redo snapshot capture
+  const handleUpdateProject = useCallback(async (updated: Project, options?: { skipHistory?: boolean }) => {
+    const previous = projects.find((p) => p.id === updated.id);
+    if (previous && !options?.skipHistory) {
+      setHistoryMap((prev) => {
+        const entry = prev[updated.id] || { past: [], future: [] };
+        return {
+          ...prev,
+          [updated.id]: {
+            past: [...entry.past.slice(-39), previous],
+            future: [],
+          },
+        };
+      });
+    }
     setProjects(prev => prev.map(p => p.id === updated.id ? updated : p));
     try {
       await saveProjectToSQLite(updated);
     } catch (err) {
       console.error('Failed to update project in SQLite:', err);
     }
-  };
+  }, [projects]);
+
+  const activeHistory = activeProject ? historyMap[activeProject.id] : undefined;
+  const canUndo = Boolean(activeHistory && activeHistory.past.length > 0);
+  const canRedo = Boolean(activeHistory && activeHistory.future.length > 0);
+
+  const handleUndo = useCallback(() => {
+    if (!activeProject) return;
+    const entry = historyMap[activeProject.id];
+    if (!entry || entry.past.length === 0) return;
+    const previous = entry.past[entry.past.length - 1];
+    const nextPast = entry.past.slice(0, -1);
+    setHistoryMap((prev) => ({
+      ...prev,
+      [activeProject.id]: {
+        past: nextPast,
+        future: [activeProject, ...entry.future.slice(0, 39)],
+      },
+    }));
+    setProjects((prev) => prev.map((p) => (p.id === previous.id ? previous : p)));
+    void saveProjectToSQLite(previous).catch((err) => console.error('Undo persist error:', err));
+    notify('Reverted last project change.', 'info', 'Undo');
+  }, [activeProject, historyMap, notify]);
+
+  const handleRedo = useCallback(() => {
+    if (!activeProject) return;
+    const entry = historyMap[activeProject.id];
+    if (!entry || entry.future.length === 0) return;
+    const next = entry.future[0];
+    const nextFuture = entry.future.slice(1);
+    setHistoryMap((prev) => ({
+      ...prev,
+      [activeProject.id]: {
+        past: [...entry.past.slice(-39), activeProject],
+        future: nextFuture,
+      },
+    }));
+    setProjects((prev) => prev.map((p) => (p.id === next.id ? next : p)));
+    void saveProjectToSQLite(next).catch((err) => console.error('Redo persist error:', err));
+    notify('Re-applied undone project change.', 'info', 'Redo');
+  }, [activeProject, historyMap, notify]);
+
+  // Global keyboard shortcuts: Cmd/Ctrl+K (Search), Cmd/Ctrl+Z (Undo), Cmd/Ctrl+Shift+Z / Ctrl+Y (Redo)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((open) => !open);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (isEditable) return;
+      if (key === 'z' && !e.shiftKey) {
+        if (canUndo) {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        if (canRedo) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canUndo, canRedo, handleUndo, handleRedo]);
+
+  const handleCreateFromTemplate = useCallback(
+    async (
+      template: ProjectTemplateDefinition,
+      overrides: { location: string; timezone: string; hemisphere: 'Northern' | 'Southern' }
+    ) => {
+      const created = instantiateProjectFromTemplate(template, overrides);
+      await saveProjectToSQLite(created);
+      setProjects((prev) => [created, ...prev]);
+      setActiveProjectId(created.id);
+      setIsNewProjectOpen(false);
+      notify(`Created "${created.name}" from template.`, 'success', 'Template Ready');
+    },
+    [notify]
+  );
+
+  const handleDuplicateActiveProject = useCallback(async () => {
+    if (!activeProject) return;
+    const copy = duplicateProject(activeProject, { resetProgress: true });
+    await saveProjectToSQLite(copy);
+    setProjects((prev) => [copy, ...prev]);
+    setActiveProjectId(copy.id);
+    notify(`Duplicated as "${copy.name}" with fresh progress.`, 'success', 'Project Duplicated');
+  }, [activeProject, notify]);
+
+  const handleExportIcs = useCallback(() => {
+    if (!activeProject) return;
+    const res = downloadProjectIcsCalendar(activeProject);
+    notify(`Exported ${res.eventCount} calendar events (.ics).`, 'success', 'Calendar Exported');
+  }, [activeProject, notify]);
+
+  const handleSelectProjectAndTab = useCallback((projectId: string, tab?: JumpTab) => {
+    setActiveProjectId(projectId);
+    if (tab) {
+      setRequestedTab({ tab, nonce: Date.now() });
+    }
+  }, []);
+
+  const handleApplyRefinement = useCallback(
+    (updates: {
+      newGuideSteps: string[];
+      newTips: string[];
+      newComponents: Project['components'];
+      newMaterials: Project['materials'];
+      newTasks: Project['maintenanceTasks'];
+      newRisks: NonNullable<Project['risks']>;
+    }) => {
+      if (!activeProject) return;
+      const mergedComponents = [...(activeProject.components || activeProject.plants || []), ...updates.newComponents];
+      const next: Project = {
+        ...activeProject,
+        constructionGuide: [...(activeProject.constructionGuide || []), ...updates.newGuideSteps],
+        tipsAndPitfalls: [...(activeProject.tipsAndPitfalls || []), ...updates.newTips],
+        components: mergedComponents,
+        plants: mergedComponents,
+        materials: [...(activeProject.materials || []), ...updates.newMaterials],
+        maintenanceTasks: [...(activeProject.maintenanceTasks || []), ...updates.newTasks],
+        risks: [...(activeProject.risks || []), ...updates.newRisks],
+        updatedAt: new Date().toISOString(),
+      };
+      void handleUpdateProject(next);
+      const addedTotal =
+        updates.newGuideSteps.length +
+        updates.newTips.length +
+        updates.newComponents.length +
+        updates.newMaterials.length +
+        updates.newTasks.length +
+        updates.newRisks.length;
+      notify(`Added ${addedTotal} AI-suggested item${addedTotal === 1 ? '' : 's'} (Ctrl/Cmd+Z to undo).`, 'success', 'Plan Refined');
+    },
+    [activeProject, handleUpdateProject, notify]
+  );
 
   const activeProjectBudgetConfig = activeProject ? normalizeBudgetConfig(activeProject.budgetConfig) : null;
   const overriddenProjectCount = useMemo(
@@ -393,6 +567,12 @@ export default function App() {
         onOpenTauriModal={() => setIsTauriModalOpen(true)}
         onOpenDriveModal={() => setIsDriveModalOpen(true)}
         onOpenPortfolioModal={() => setIsPortfolioModalOpen(true)}
+        onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+        onDuplicateActiveProject={handleDuplicateActiveProject}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         user={user}
         isLoggingIn={isLoggingIn}
         onSignIn={handleSignIn}
@@ -418,6 +598,9 @@ export default function App() {
             onOpenRigModal={() => setIsRigModalOpen(true)}
             onOpenExportModal={() => setIsExportModalOpen(true)}
             onOpenSettingsModal={() => openSettingsTo('region')}
+            onOpenRefineModal={() => setIsRefineModalOpen(true)}
+            onDuplicateProject={handleDuplicateActiveProject}
+            requestedTab={requestedTab}
             onNotify={notify}
             onConfirm={confirmAction}
           />
@@ -563,6 +746,7 @@ export default function App() {
         isOpen={isNewProjectOpen}
         onClose={() => setIsNewProjectOpen(false)}
         onSubmit={handleCreateProject}
+        onCreateFromTemplate={handleCreateFromTemplate}
         isGenerating={isGenerating}
       />
 
@@ -571,6 +755,7 @@ export default function App() {
         onClose={() => setIsDriveModalOpen(false)}
         user={user}
         activeProject={activeProject}
+        resolvedRegion={resolvedRegion}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
         isLoggingIn={isLoggingIn}
@@ -620,6 +805,37 @@ export default function App() {
         onSelectProject={(id) => setActiveProjectId(id)}
         onOpenNewProjectModal={() => setIsNewProjectOpen(true)}
       />
+
+      <CommandPaletteModal
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        projects={projects}
+        activeProject={activeProject}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        theme={theme}
+        onSelectProjectAndTab={handleSelectProjectAndTab}
+        onOpenNewProject={() => setIsNewProjectOpen(true)}
+        onDuplicateActive={handleDuplicateActiveProject}
+        onOpenRefine={() => setIsRefineModalOpen(true)}
+        onExportIcs={handleExportIcs}
+        onOpenExportModal={() => setIsExportModalOpen(true)}
+        onOpenPortfolio={() => setIsPortfolioModalOpen(true)}
+        onOpenSQLModal={() => setIsSQLModalOpen(true)}
+        onOpenSettings={() => openSettingsTo('region')}
+        onToggleTheme={handleToggleTheme}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+      />
+
+      {activeProject && (
+        <AIRefineModal
+          isOpen={isRefineModalOpen}
+          onClose={() => setIsRefineModalOpen(false)}
+          project={activeProject}
+          onApplyRefinement={handleApplyRefinement}
+        />
+      )}
 
       <SettingsModal
         isOpen={isSettingsModalOpen}

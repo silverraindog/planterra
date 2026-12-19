@@ -21,13 +21,16 @@ import {
   downloadSQLiteFromDrive,
   DriveFileItem
 } from '../services/googleDriveService';
-import { Project } from '../types/project';
+import { Project, normalizeBudgetConfig } from '../types/project';
+import { getCachedExchangeRates, resolveConversionRate } from '../services/currencyService';
+import { ResolvedRegion } from '../services/regionService';
 
 interface GoogleDriveModalProps {
   isOpen: boolean;
   onClose: () => void;
   user: User | null;
   activeProject: Project | null;
+  resolvedRegion?: ResolvedRegion;
   onSignIn: () => void;
   onSignOut: () => void;
   isLoggingIn: boolean;
@@ -38,6 +41,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
   onClose,
   user,
   activeProject,
+  resolvedRegion,
   onSignIn,
   onSignOut,
   isLoggingIn,
@@ -108,13 +112,24 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
     setConfirmDialog({
       isOpen: true,
       title: `Export "${activeProject.name}" Report to Google Drive?`,
-      description: `This will create or update a formatted Markdown document containing the complete executive summary, materials bill, planting calendar, and citations in your Google Drive folder.`,
+      description: `This will create or update a formatted Markdown document containing the executive summary, materials bill, expenses log, risks, maintenance schedule, photos summary, and citations in your Google Drive folder.`,
       action: async () => {
         setIsUploading(true);
         setStatusMessage(null);
         setErrorMessage(null);
         try {
-          const uploaded = await uploadProjectReportToDrive(activeProject);
+          const cfg = normalizeBudgetConfig(activeProject.budgetConfig);
+          const desired = cfg.useAppCurrency && resolvedRegion ? resolvedRegion.currency : cfg.displayCurrency;
+          const snap = getCachedExchangeRates(cfg.baseCurrency);
+          const rateInfo = resolveConversionRate(cfg.baseCurrency, desired, cfg.baseCurrency, snap, cfg.customRates);
+          const displayCurrency = rateInfo ? desired : cfg.baseCurrency;
+          const exchangeRate = rateInfo ? rateInfo.rate : 1;
+          const locale = resolvedRegion && displayCurrency === resolvedRegion.currency ? resolvedRegion.locale : undefined;
+          const uploaded = await uploadProjectReportToDrive(activeProject, {
+            displayCurrency,
+            exchangeRate,
+            locale,
+          });
           setStatusMessage(`Successfully created document on Google Drive (${uploaded.name}).`);
           await fetchFiles();
         } catch (err: any) {

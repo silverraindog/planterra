@@ -496,6 +496,233 @@ Do not wrap in backticks or markdown, return raw parseable JSON. Ensure at least
 });
 
 // -----------------------------------------------------------------------------
+// API: AI Project Refinement (Expand existing project plan with reviewable items)
+// -----------------------------------------------------------------------------
+app.post('/api/project/refine', async (req: Request, res: Response) => {
+  try {
+    const project = req.body?.project;
+    const instruction = typeof req.body?.instruction === 'string' ? req.body.instruction.trim().slice(0, 1200) : '';
+    const focus = typeof req.body?.focus === 'string' ? req.body.focus.trim().slice(0, 60) : 'balanced';
+
+    if (!project || typeof project !== 'object' || !project.name) {
+      return res.status(400).json({ error: 'Valid project context is required.' });
+    }
+    if (!instruction) {
+      return res.status(400).json({ error: 'Refinement instruction is required.' });
+    }
+
+    const safeName = String(project.name).slice(0, 160);
+    const safeCategory = String(project.category || 'Custom Engineering').slice(0, 100);
+    const safeHemisphere = project.hemisphere === 'Southern' ? 'Southern' : 'Northern';
+    const safeLocation = String(project.location || 'Local Climate').slice(0, 100);
+    const safeCurrency = typeof project.budgetConfig?.baseCurrency === 'string' ? project.budgetConfig.baseCurrency : 'USD';
+
+    const existingComponents = Array.isArray(project.components)
+      ? project.components.map((c: any) => String(c?.name || '')).filter(Boolean).slice(0, 20)
+      : [];
+    const existingMaterials = Array.isArray(project.materials)
+      ? project.materials.map((m: any) => String(m?.item || '')).filter(Boolean).slice(0, 25)
+      : [];
+    const existingTasks = Array.isArray(project.maintenanceTasks)
+      ? project.maintenanceTasks.map((t: any) => String(t?.title || '')).filter(Boolean).slice(0, 20)
+      : [];
+    const existingRisks = Array.isArray(project.risks)
+      ? project.risks.map((r: any) => String(r?.title || '')).filter(Boolean).slice(0, 20)
+      : [];
+
+    const refinePrompt = `You are a senior engineer and project planner refining an existing project plan.
+Project: "${safeName}"
+Category: "${safeCategory}"
+Location: "${safeLocation}" (${safeHemisphere} Hemisphere)
+Focus mode: "${focus}"
+Currency for estimatedCost numbers: "${safeCurrency}"
+User request: "${instruction}"
+
+Already present (DO NOT duplicate these items):
+- Components: ${existingComponents.join(', ') || 'None'}
+- Materials: ${existingMaterials.join(', ') || 'None'}
+- Tasks: ${existingTasks.join(', ') || 'None'}
+- Risks: ${existingRisks.join(', ') || 'None'}
+
+Return ONLY valid JSON matching this exact shape (keep arrays concise: 0-3 items each, focusing on what the user asked for):
+{
+  "rationale": "1-2 sentence explanation of the key gaps these additions address.",
+  "constructionGuide": ["Step note..."],
+  "tipsAndPitfalls": ["Actionable tip..."],
+  "components": [
+    {
+      "name": "Component name",
+      "type": "structural" | "hardware" | "electrical" | "biological" | "aquatic" | "finish" | "component",
+      "primaryWindowOrPhase": "Phase name",
+      "secondaryWindowOrPhase": "Follow-up phase",
+      "maintenanceWindow": "Inspection interval",
+      "specifications": "Technical specs",
+      "spacingOrQuantity": "Quantity",
+      "notes": "Installation guidance"
+    }
+  ],
+  "materials": [
+    {
+      "item": "Material or tool",
+      "category": "Lumber & Timber" | "Hardware & Fasteners" | "Electrical & Solar" | "Plumbing & Piping" | "Soil & Substrate" | "Liner & Filtration" | "Finishes & Sealants" | "Tools & Equipment" | "Other",
+      "quantity": "Amount",
+      "estimatedCost": 45,
+      "supplierOrSource": "Supplier type"
+    }
+  ],
+  "maintenanceTasks": [
+    {
+      "title": "Actionable task",
+      "season": "Spring" | "Summer" | "Autumn" | "Winter" | "Year-round",
+      "frequency": "Monthly" | "Weekly" | "Seasonal startup" | "Winterization" | "Annual inspection",
+      "instructions": "How to perform",
+      "priority": "High" | "Medium" | "Low",
+      "targetMonth": "Month adapted to ${safeHemisphere} hemisphere"
+    }
+  ],
+  "risks": [
+    {
+      "title": "Specific risk title",
+      "description": "What could go wrong",
+      "severity": "Low" | "Medium" | "High" | "Critical",
+      "category": "Safety" | "Weather" | "Supply Chain" | "Structural" | "Electrical" | "Quality",
+      "mitigation": "Concrete prevention step"
+    }
+  ]
+}
+Do not wrap in markdown fences.`;
+
+    let refined: any = null;
+    let source: 'gemini' | 'heuristic' = 'heuristic';
+
+    if (ai) {
+      try {
+        const interaction = await Promise.race([
+          ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: refinePrompt,
+            generation_config: { thinking_level: 'low' },
+            store: false,
+          }),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Refinement timed out')), 20000)),
+        ]);
+        const text = interaction.output_text || '';
+        const match = text.match(/\{[\s\S]*\}/);
+        if (match) {
+          refined = JSON.parse(match[0]);
+          source = 'gemini';
+        }
+      } catch (err) {
+        console.warn('Gemini refine unavailable, falling back to heuristics:', err);
+      }
+    }
+
+    if (!refined || typeof refined !== 'object') {
+      const isSouth = safeHemisphere === 'Southern';
+      refined = {
+        rationale: `Targeted engineering additions generated for "${safeName}" (${safeHemisphere} hemisphere) to close common hardware, QA, safety, and seasonal-readiness gaps.`,
+        constructionGuide: focus === 'steps' || focus === 'balanced'
+          ? ['Commissioning Check: Verify alignment, torque marks, weather seals, and emergency shutoffs before handing the build into full service.', 'Documentation Close-Out: Capture baseline photos of concealed wiring, fasteners, and drainage paths for future troubleshooting.']
+          : [],
+        tipsAndPitfalls: focus === 'steps' || focus === 'balanced' || focus === 'risks'
+          ? ['Keep a small labeled spares pouch (matching fasteners, fuses, seals) near the work area to cut maintenance downtime.', 'Re-inspect newly tightened structural and electrical connections after the first full thermal cycle (2–4 weeks).']
+          : [],
+        components: focus === 'materials' || focus === 'balanced'
+          ? [{
+              name: 'Weatherproof Inspection & Spares Kit',
+              type: 'hardware',
+              primaryWindowOrPhase: 'Phase 4 - Finishing',
+              secondaryWindowOrPhase: 'Commissioning',
+              maintenanceWindow: 'Bi-annual restock',
+              specifications: 'IP65 gasketed case with matched fasteners & PPE',
+              spacingOrQuantity: '1 kit',
+              notes: 'Label contents and store in a dry accessible location.',
+            }]
+          : [],
+        materials: focus === 'materials' || focus === 'balanced'
+          ? [
+              { item: 'Stainless Spare Fastener & Sealant Pack', category: 'Hardware & Fasteners', quantity: '1 assortment', estimatedCost: 35, supplierOrSource: 'Hardware Store' },
+              { item: 'PPE Kit (Eye Protection, Gloves, Hearing)', category: 'Tools & Equipment', quantity: '1 set', estimatedCost: 42, supplierOrSource: 'Safety Supply' },
+            ]
+          : [],
+        maintenanceTasks: focus === 'maintenance' || focus === 'balanced'
+          ? [
+              {
+                title: 'Pre-Season Moisture & Fastener Torque Audit',
+                season: isSouth ? 'Spring' : 'Autumn',
+                frequency: 'Seasonal startup',
+                instructions: `Walk perimeter, inspect weather seals, verify drainage clearance, and spot-check fastener tightness for ${safeName}.`,
+                priority: 'High',
+                targetMonth: isSouth ? 'September' : 'October',
+              },
+              {
+                title: 'Mid-Year Safety & Wear-Item Check',
+                season: isSouth ? 'Winter' : 'Summer',
+                frequency: 'Annual inspection',
+                instructions: 'Test protective shutoffs/drains and replace any UV-weathered gaskets or frayed lines.',
+                priority: 'Medium',
+                targetMonth: isSouth ? 'June' : 'July',
+              },
+            ]
+          : [],
+        risks: focus === 'risks' || focus === 'balanced'
+          ? [
+              {
+                title: 'Unplanned weather exposure mid-assembly',
+                description: 'Sudden rain, wind, or freezing nights can damage open materials or halt curing.',
+                severity: 'Medium',
+                category: 'Weather',
+                mitigation: 'Stage heavy tarps on site and check the 7-day construction weather brief before opening new sections.',
+              },
+              {
+                title: 'Missing specialty consumables delaying build day',
+                description: 'Running short on rated connectors, seals, or fasteners stalls critical-path phases.',
+                severity: 'High',
+                category: 'Supply Chain',
+                mitigation: 'Add 10–15% contingency quantity when ordering hardware and confirm stock 48 hours before work.',
+              },
+            ]
+          : [],
+      };
+    }
+
+    const cleanArray = (val: unknown) => (Array.isArray(val) ? val : []);
+    return res.json({
+      source,
+      rationale: typeof refined.rationale === 'string' ? refined.rationale : 'Suggested additions to strengthen your project plan.',
+      constructionGuide: cleanArray(refined.constructionGuide).filter((s: unknown) => typeof s === 'string' && s.trim()).slice(0, 6),
+      tipsAndPitfalls: cleanArray(refined.tipsAndPitfalls).filter((s: unknown) => typeof s === 'string' && s.trim()).slice(0, 6),
+      components: cleanArray(refined.components).slice(0, 5),
+      materials: cleanArray(refined.materials).map((m: any) => ({
+        item: String(m?.item || 'Additional Material').slice(0, 120),
+        category: String(m?.category || 'Other').slice(0, 60),
+        quantity: String(m?.quantity || '1 unit').slice(0, 40),
+        estimatedCost: Number.isFinite(Number(m?.estimatedCost)) && Number(m.estimatedCost) >= 0 ? Number(m.estimatedCost) : 0,
+        supplierOrSource: typeof m?.supplierOrSource === 'string' ? m.supplierOrSource.slice(0, 80) : undefined,
+      })).slice(0, 6),
+      maintenanceTasks: cleanArray(refined.maintenanceTasks).map((t: any) => ({
+        title: String(t?.title || 'Inspection Task').slice(0, 140),
+        season: ['Spring', 'Summer', 'Autumn', 'Winter', 'Year-round'].includes(t?.season) ? t.season : 'Year-round',
+        frequency: String(t?.frequency || 'Seasonal startup').slice(0, 40),
+        instructions: String(t?.instructions || 'Inspect and verify condition.').slice(0, 400),
+        priority: ['High', 'Medium', 'Low'].includes(t?.priority) ? t.priority : 'Medium',
+        targetMonth: typeof t?.targetMonth === 'string' ? t.targetMonth.slice(0, 30) : undefined,
+      })).slice(0, 6),
+      risks: cleanArray(refined.risks).map((r: any) => ({
+        title: String(r?.title || 'Identified Risk').slice(0, 140),
+        description: typeof r?.description === 'string' ? r.description.slice(0, 300) : undefined,
+        severity: ['Low', 'Medium', 'High', 'Critical'].includes(r?.severity) ? r.severity : 'Medium',
+        category: typeof r?.category === 'string' ? r.category.slice(0, 40) : 'General',
+        mitigation: typeof r?.mitigation === 'string' ? r.mitigation.slice(0, 300) : undefined,
+      })).slice(0, 6),
+    });
+  } catch (err: any) {
+    console.error('Project refinement error:', err);
+    return res.status(500).json({ error: err.message || 'Failed to refine project.' });
+  }
+});
+
+// -----------------------------------------------------------------------------
 // MCP Server Standard Endpoints (JSON-RPC 2.0 & SSE)
 // -----------------------------------------------------------------------------
 
@@ -612,40 +839,125 @@ app.post('/api/mcp', async (req: Request, res: Response) => {
           citations: forecast.citations,
         };
       } else if (toolName === 'rig_provider_agent') {
-        const prompt = toolArgs?.prompt || 'Explain project tolerances';
-        const provider = toolArgs?.provider || 'gemini';
+        const prompt = typeof toolArgs?.prompt === 'string' ? toolArgs.prompt.trim().slice(0, 1000) : '';
+        const provider = typeof toolArgs?.provider === 'string' ? toolArgs.provider.trim().toLowerCase() : 'gemini';
+        if (!prompt) {
+          throw new McpToolError('A non-empty prompt is required for rig_provider_agent.', 400, -32602);
+        }
+        const allowedProviders = ['gemini', 'openai', 'anthropic', 'ollama'];
+        const normalizedProvider = allowedProviders.includes(provider) ? provider : 'gemini';
+        if (normalizedProvider === 'gemini' && ai) {
+          const rigInteraction = await Promise.race([
+            ai.interactions.create({
+              model: 'gemini-4-hydrogen',
+              system_instruction: 'You are the PlanTerra engineering assistant running through the rig-core 0.47 Gemini provider interface. Reply concisely with practical engineering guidance.',
+              input: prompt,
+              generation_config: { thinking_level: 'low' },
+              store: false,
+            }),
+            new Promise<never>((_, reject) => setTimeout(() => reject(new McpToolError('Rig provider request timed out.', 504, -32000)), 18000)),
+          ]);
+          toolResult = {
+            content: [
+              {
+                type: 'text',
+                text: rigInteraction.output_text?.trim() || 'Completed without text output.'
+              }
+            ],
+            providerInfo: {
+              rigCrate: 'rig-core 0.47',
+              interface: 'rig_core::completion::CompletionRequest',
+              activeProvider: 'gemini',
+              model: 'gemini-4-hydrogen',
+              execution: 'live'
+            }
+          };
+        } else {
+          toolResult = {
+            content: [
+              {
+                type: 'text',
+                text: normalizedProvider === 'gemini'
+                  ? 'Live Gemini execution is unavailable because GEMINI_API_KEY is not configured on this server.'
+                  : `Provider "${normalizedProvider}" runs natively inside the Tauri desktop binary via rig-core 0.47 (src-tauri/src/rig_agent.rs). Web mode supports live Gemini routing only.`
+              }
+            ],
+            providerInfo: {
+              rigCrate: 'rig-core 0.47',
+              interface: 'rig_core::completion::CompletionRequest',
+              activeProvider: normalizedProvider,
+              execution: 'desktop-only-or-unconfigured'
+            }
+          };
+        }
+      } else if (toolName === 'generate_seasonal_schedule') {
+        const tz = typeof toolArgs?.timezone === 'string' ? toolArgs.timezone.trim().slice(0, 80) : 'UTC';
+        const loc = typeof toolArgs?.location === 'string' ? toolArgs.location.trim().slice(0, 100) : 'Local Region';
+        const projectType = typeof toolArgs?.projectType === 'string' ? toolArgs.projectType.trim().slice(0, 100) : 'General Build & Maintenance';
+        const southTokens = ['Africa/Johannesburg', 'Africa/Cape_Town', 'Australia/', 'Pacific/Auckland', 'America/Sao_Paulo', 'America/Buenos_Aires', 'America/Santiago', 'South Africa', 'Australia', 'New Zealand', 'Argentina', 'Chile'];
+        const hemisphere = southTokens.some((tok) => tz.includes(tok) || loc.toLowerCase().includes(tok.toLowerCase())) ? 'Southern' : 'Northern';
+        const isSouth = hemisphere === 'Southern';
+        const checkpoints = [
+          { season: 'Spring', months: isSouth ? 'Sep–Nov' : 'Mar–May', targetMonth: isSouth ? 'September' : 'March', focus: 'Startup inspection, moisture & seal checks, primary assembly/planting window.' },
+          { season: 'Summer', months: isSouth ? 'Dec–Feb' : 'Jun–Aug', targetMonth: isSouth ? 'January' : 'July', focus: 'Thermal ventilation, UV/heat stress monitoring, peak load verification.' },
+          { season: 'Autumn', months: isSouth ? 'Mar–May' : 'Sep–Nov', targetMonth: isSouth ? 'April' : 'October', focus: 'Drainage clearance, protective coatings, pre-cold fastener torque check.' },
+          { season: 'Winter', months: isSouth ? 'Jun–Aug' : 'Dec–Feb', targetMonth: isSouth ? 'July' : 'January', focus: 'Freeze protection, battery/fluid temp checks, structural load inspections.' },
+        ];
         toolResult = {
           content: [
             {
               type: 'text',
-              text: `Rig.rs agent execution pipeline (${provider}) evaluated prompt: "${prompt}". Rig AgentBuilder instantiated completion model with zero-allocation typing.`
+              text: `Seasonal schedule for ${projectType} in ${loc} (${tz}, ${hemisphere} Hemisphere):\n` +
+                checkpoints.map((c) => `• ${c.season} (${c.months}, target ${c.targetMonth}): ${c.focus}`).join('\n')
             }
           ],
-          providerInfo: {
-            rigCrate: 'rig-core 0.47',
-            activeProvider: provider,
-            status: 'operational'
-          }
-        };
-      } else if (toolName === 'generate_seasonal_schedule') {
-        const tz = toolArgs?.timezone || 'UTC';
-        toolResult = {
-          content: [
-            {
-              type: 'text',
-              text: `Seasonal schedule and weather checkpoints generated for timezone ${tz}. Calculated optimal frost-free dates, moisture curing, and temperature windows.`
-            }
-          ]
+          schedule: { timezone: tz, location: loc, hemisphere, projectType, checkpoints },
         };
       } else if (toolName === 'sync_sqlite_db') {
-        toolResult = {
-          content: [
-            {
-              type: 'text',
-              text: 'SQLite database connection verified. Local in-memory and binary SQLite tables operational.'
-            }
-          ]
-        };
+        const action = typeof toolArgs?.action === 'string' ? toolArgs.action : 'status';
+        const sql = typeof toolArgs?.sql === 'string' ? toolArgs.sql.trim() : '';
+        const tables = ['projects', 'components', 'materials', 'maintenance_tasks', 'citations', 'ideas'];
+        if (action === 'query') {
+          const safeSql = sql.slice(0, 500);
+          const isWrite = /\b(DROP|DELETE|TRUNCATE|ALTER|UPDATE|INSERT)\b/i.test(safeSql);
+          toolResult = {
+            content: [
+              {
+                type: 'text',
+                text: safeSql
+                  ? isWrite
+                    ? 'Client SQLite runs locally in IndexedDB inside your browser. Run mutating queries directly inside the PlanTerra SQLite Console modal so IndexedDB persists your changes safely.'
+                    : `Query validated (${safeSql.length} chars). Because PlanTerra stores your SQLite binary in browser IndexedDB (planterra_db / sqlite_store), open the header SQLite Console to execute live SELECT queries against your local records.`
+                  : 'Provide a SQL query in arguments.sql or use the in-app SQLite Console for direct execution.'
+              }
+            ],
+            storageEngine: 'sql.js (WASM) persisted in IndexedDB',
+            tables,
+          };
+        } else if (action === 'backup') {
+          toolResult = {
+            content: [
+              {
+                type: 'text',
+                text: 'PlanTerra SQLite backups are generated directly from browser IndexedDB. Use SQLite Console → Export .sqlite for a local file, or Connect Drive → Sync Now for encrypted Google Drive upload.'
+              }
+            ],
+            storageEngine: 'IndexedDB (planterra_db / sqlite_store)',
+            backupFormats: ['.sqlite binary', 'Google Drive backup', 'PDF / Markdown / .ics exports'],
+          };
+        } else {
+          toolResult = {
+            content: [
+              {
+                type: 'text',
+                text: `SQLite schema ready (${tables.length} tables: ${tables.join(', ')}). Active client persistence uses IndexedDB (planterra_db / sqlite_store); desktop Tauri builds use rusqlite 0.31.`
+              }
+            ],
+            storageEngine: 'sql.js (WASM) + IndexedDB',
+            tables,
+            desktopEngine: 'rusqlite 0.31 (bundled sqlite3)',
+          };
+        }
       } else {
         throw new Error(`Tool "${toolName}" not found.`);
       }
