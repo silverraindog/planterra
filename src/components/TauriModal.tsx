@@ -33,6 +33,7 @@ name: Release & Package
 
 on:
   push:
+    branches: ['main', 'master']
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+*'
   workflow_dispatch:
@@ -42,7 +43,7 @@ on:
         options: ['exact', 'patch', 'minor', 'major']
         default: 'exact'
       version:
-        default: '0.1.0'
+        default: ''
       draft:
         type: boolean
         default: false
@@ -59,25 +60,22 @@ jobs:
       matrix:
         include:
           - label: 'Windows x64'
-            platform: 'windows-latest'
+            platform: 'windows-latest' # .msi and -setup.exe
           - label: 'Linux x64'
-            platform: 'ubuntu-24.04' # NO_STRIP=true, .AppImage / .deb / .rpm
+            platform: 'ubuntu-24.04'   # .deb, .rpm, .AppImage
           - label: 'macOS Universal'
-            platform: 'macos-latest' # --target universal-apple-darwin
+            platform: 'macos-latest'   # .dmg and .app.tar.gz
     runs-on: \${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: npm install --legacy-peer-deps
-      - uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
-          NO_STRIP: \${{ matrix.platform == 'ubuntu-24.04' && 'true' || '' }}
+      - run: npm install --legacy-peer-deps && npm install -g @tauri-apps/cli@^2
+      - run: tauri build # Per-platform bundles with actions/upload-artifact@v7
 
-  build-web:        # Builds planterra-web-vX.Y.Z.tar.gz
-  publish-container: # Pushes ghcr.io/<owner>/<repo>:<version> (non-draft)
-  publish-release:  # Single race-free job generating SHA256SUMS.txt + softprops/action-gh-release@v2`,
+  build-web:         # Builds planterra-web-vX.Y.Z.tar.gz
+  publish-container: # Pushes ghcr.io/<owner>/<repo>:<version> to GitHub Packages
+  publish-release:   # Generates SHA256SUMS.txt + softprops/action-gh-release@v3`,
     main: `// src-tauri/src/main.rs
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 

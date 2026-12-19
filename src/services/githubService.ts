@@ -105,41 +105,22 @@ export function formatAssetSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export async function fetchLatestGitHubRelease(repo: string): Promise<GitHubLatestRelease> {
-  const clean = normalizeGitHubRepo(repo);
-  if (!clean) {
-    throw new Error('Enter a valid GitHub repository (owner/repo).');
-  }
-
-  const resp = await fetch(`https://api.github.com/repos/${clean}/releases/latest`, {
-    headers: { Accept: 'application/vnd.github+json' },
-    signal: AbortSignal.timeout(8000),
-  });
-
-  if (resp.status === 404) {
-    throw new Error('No published release found (or repository is private).');
-  }
-  if (resp.status === 403) {
-    throw new Error('GitHub API rate limit reached or access denied. Use the direct Releases link below.');
-  }
-  if (!resp.ok) {
-    throw new Error(`GitHub returned HTTP ${resp.status}.`);
-  }
-
-  const data = (await resp.json()) as {
-    tag_name?: string;
+interface GitHubReleasePayload {
+  tag_name?: string;
+  name?: string;
+  html_url?: string;
+  published_at?: string;
+  prerelease?: boolean;
+  draft?: boolean;
+  assets?: Array<{
     name?: string;
-    html_url?: string;
-    published_at?: string;
-    prerelease?: boolean;
-    assets?: Array<{
-      name?: string;
-      size?: number;
-      download_count?: number;
-      browser_download_url?: string;
-    }>;
-  };
+    size?: number;
+    download_count?: number;
+    browser_download_url?: string;
+  }>;
+}
 
+function mapReleasePayload(data: GitHubReleasePayload, clean: string): GitHubLatestRelease {
   const assets: GitHubReleaseAsset[] = (Array.isArray(data.assets) ? data.assets : [])
     .filter((a) => typeof a?.name === 'string' && isSafeHttpsUrl(a?.browser_download_url))
     .map((a) => ({
@@ -151,7 +132,7 @@ export async function fetchLatestGitHubRelease(repo: string): Promise<GitHubLate
 
   const htmlUrl = isSafeHttpsUrl(data.html_url)
     ? data.html_url
-    : `https://github.com/${clean}/releases/latest`;
+    : `https://github.com/${clean}/releases`;
 
   return {
     tagName: typeof data.tag_name === 'string' && data.tag_name ? data.tag_name : `v${APP_VERSION}`,
@@ -161,6 +142,51 @@ export async function fetchLatestGitHubRelease(repo: string): Promise<GitHubLate
     prerelease: Boolean(data.prerelease),
     assets,
   };
+}
+
+export async function fetchLatestGitHubRelease(repo: string): Promise<GitHubLatestRelease> {
+  const clean = normalizeGitHubRepo(repo);
+  if (!clean) {
+    throw new Error('Enter a valid GitHub repository (owner/repo).');
+  }
+
+  const headers = { Accept: 'application/vnd.github+json' };
+  const resp = await fetch(`https://api.github.com/repos/${clean}/releases/latest`, {
+    headers,
+    signal: AbortSignal.timeout(8000),
+  });
+
+  if (resp.status === 404) {
+    // /releases/latest excludes pre-releases, so fall back to the newest published release.
+    const listResp = await fetch(`https://api.github.com/repos/${clean}/releases?per_page=10`, {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (listResp.status === 404) {
+      throw new Error('Repository not found or is private.');
+    }
+    if (listResp.status === 403) {
+      throw new Error('GitHub API rate limit reached or access denied. Use the direct Releases link below.');
+    }
+    if (!listResp.ok) {
+      throw new Error(`GitHub returned HTTP ${listResp.status}.`);
+    }
+    const list = (await listResp.json()) as GitHubReleasePayload[];
+    const candidate = Array.isArray(list) ? (list.find((r) => !r?.draft) || list[0]) : undefined;
+    if (!candidate) {
+      throw new Error('No published release found yet.');
+    }
+    return mapReleasePayload(candidate, clean);
+  }
+  if (resp.status === 403) {
+    throw new Error('GitHub API rate limit reached or access denied. Use the direct Releases link below.');
+  }
+  if (!resp.ok) {
+    throw new Error(`GitHub returned HTTP ${resp.status}.`);
+  }
+
+  const data = (await resp.json()) as GitHubReleasePayload;
+  return mapReleasePayload(data, clean);
 }
 
 export function bumpSemverTag(tag: string, level: 'patch' | 'minor' | 'major'): string {

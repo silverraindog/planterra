@@ -2,6 +2,9 @@ name: Release & Package
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+*'
   workflow_dispatch:
@@ -16,9 +19,9 @@ on:
           - 'major'
         default: 'exact'
       version:
-        description: 'Exact SemVer when bump_type is exact (e.g. 0.1.0 or 1.0.0-rc.1)'
+        description: 'Exact SemVer when bump_type is exact (leave blank to use package.json)'
         required: false
-        default: '0.1.0'
+        default: ''
       draft:
         description: 'Create the GitHub Release as a draft (skips pushing container image)'
         type: boolean
@@ -29,7 +32,7 @@ permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -45,6 +48,7 @@ jobs:
       version_tag: ${{ steps.semver.outputs.version_tag }}
       is_prerelease: ${{ steps.semver.outputs.is_prerelease }}
       is_draft: ${{ steps.semver.outputs.is_draft }}
+      is_rolling: ${{ steps.semver.outputs.is_rolling }}
       image_name: ${{ steps.semver.outputs.image_name }}
       image_tag: ${{ steps.semver.outputs.image_tag }}
     steps:
@@ -57,6 +61,7 @@ jobs:
         id: semver
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           BUMP_TYPE: ${{ inputs.bump_type }}
           INPUT_VERSION: ${{ inputs.version }}
@@ -81,17 +86,25 @@ jobs:
             return 0;
           }
 
-          let cleanVersion = '';
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const pkgVersion = String(pkg.version || '0.1.0').trim().replace(/^v/, '');
 
-          if (process.env.EVENT_NAME === 'push') {
+          let cleanVersion = '';
+          let isRolling = false;
+
+          if (process.env.EVENT_NAME === 'push' && process.env.REF_TYPE === 'tag') {
             cleanVersion = (process.env.REF_NAME || '').trim().replace(/^v/, '');
+          } else if (process.env.EVENT_NAME === 'push') {
+            // Keep branch builds on strict SemVer from package.json so Windows MSI/WiX and Cargo succeed.
+            cleanVersion = pkgVersion;
+            isRolling = true;
           } else {
             const bumpType = (process.env.BUMP_TYPE || 'exact').trim();
             if (bumpType === 'exact') {
-              cleanVersion = (process.env.INPUT_VERSION || '').trim().replace(/^v/, '');
+              const requested = (process.env.INPUT_VERSION || '').trim().replace(/^v/, '');
+              cleanVersion = requested || pkgVersion;
             } else if (['patch', 'minor', 'major'].includes(bumpType)) {
-              const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-              let base = parseCore(String(pkg.version || '0.0.0').replace(/^v/, ''));
+              let base = parseCore(pkgVersion);
 
               const tagsOut = execFileSync('git', ['tag', '-l', 'v*'], { encoding: 'utf8' });
               for (const rawTag of tagsOut.split(/\r?\n/)) {
@@ -120,11 +133,11 @@ jobs:
 
           const versionTag = `v${cleanVersion}`;
           const isPrerelease = cleanVersion.includes('-');
-          const isDraft = process.env.INPUT_DRAFT === 'true';
+          const isDraft = process.env.EVENT_NAME === 'workflow_dispatch' && process.env.INPUT_DRAFT === 'true';
           const imageName = `ghcr.io/${(process.env.REPOSITORY || '').toLowerCase()}`;
           const imageTag = cleanVersion.replace(/\+/g, '-');
 
-          console.log(`Resolved release ${versionTag} (prerelease=${isPrerelease}, draft=${isDraft})`);
+          console.log(`Resolved release ${versionTag} (rolling=${isRolling}, prerelease=${isPrerelease}, draft=${isDraft})`);
           console.log(`Container package: ${imageName}:${imageTag}`);
 
           const lines = [
@@ -132,6 +145,7 @@ jobs:
             `version_tag=${versionTag}`,
             `is_prerelease=${isPrerelease}`,
             `is_draft=${isDraft}`,
+            `is_rolling=${isRolling}`,
             `image_name=${imageName}`,
             `image_tag=${imageTag}`,
           ];
@@ -151,19 +165,22 @@ jobs:
       matrix:
         include:
           - label: 'Windows x64'
+            os_key: 'windows'
             platform: 'windows-latest'
             artifact_name: 'planterra-windows-x64'
-            args: ''
+            target_triple: ''
             rust_targets: ''
           - label: 'Linux x64'
+            os_key: 'linux'
             platform: 'ubuntu-24.04'
             artifact_name: 'planterra-linux-x64'
-            args: ''
+            target_triple: ''
             rust_targets: ''
           - label: 'macOS Universal'
+            os_key: 'macos'
             platform: 'macos-latest'
             artifact_name: 'planterra-macos-universal'
-            args: '--target universal-apple-darwin'
+            target_triple: 'universal-apple-darwin'
             rust_targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
 
     runs-on: ${{ matrix.platform }}
@@ -189,13 +206,14 @@ jobs:
           workspaces: './src-tauri -> target'
 
       - name: Install Linux Build Dependencies
-        if: matrix.platform == 'ubuntu-24.04'
+        if: matrix.os_key == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
+            libxdo-dev \
             patchelf \
             xdg-utils \
             rpm \
@@ -211,26 +229,61 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.clean_version }}
         run: node scripts/bump-version.js "$VERSION"
 
-      - name: Install Frontend Dependencies
-        run: npm install --legacy-peer-deps
+      - name: Install Frontend Dependencies & Tauri CLI
+        id: deps
+        shell: bash
+        run: |
+          npm install --legacy-peer-deps
+          npm install -g @tauri-apps/cli@^2
+          tauri --version
 
       - name: Build Tauri Bundles
         id: tauri-build
-        uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NO_STRIP: ${{ matrix.platform == 'ubuntu-24.04' && 'true' || '' }}
-          APPIMAGE_EXTRACT_AND_RUN: ${{ matrix.platform == 'ubuntu-24.04' && '1' || '' }}
-        with:
-          args: ${{ matrix.args }}
-          uploadUpdaterJson: false
-          retryAttempts: 2
-
-      - name: Stage Built Installers
         shell: bash
         env:
-          ARTIFACT_PATHS: ${{ steps.tauri-build.outputs.artifactPaths }}
+          OS_KEY: ${{ matrix.os_key }}
+          TARGET_TRIPLE: ${{ matrix.target_triple }}
+          NO_STRIP: ${{ matrix.os_key == 'linux' && 'true' || '' }}
+          APPIMAGE_EXTRACT_AND_RUN: ${{ matrix.os_key == 'linux' && '1' || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$OS_KEY" = "windows" ]; then
+            if ! tauri build --bundles msi,nsis; then
+              echo "::warning::Combined msi,nsis build failed; retrying NSIS and MSI separately."
+              NSIS_OK=0
+              MSI_OK=0
+              tauri build --bundles nsis && NSIS_OK=1 || echo "::warning::NSIS installer bundling failed."
+              tauri build --bundles msi && MSI_OK=1 || echo "::warning::MSI installer bundling failed."
+              if [ "$NSIS_OK" -eq 0 ] && [ "$MSI_OK" -eq 0 ]; then
+                echo "::error::Both Windows installer formats (NSIS and MSI) failed."
+                exit 1
+              fi
+            fi
+          elif [ "$OS_KEY" = "linux" ]; then
+            if ! tauri build --bundles deb,rpm; then
+              echo "::warning::Combined deb,rpm build failed; retrying DEB and RPM separately."
+              DEB_OK=0
+              RPM_OK=0
+              tauri build --bundles deb && DEB_OK=1 || echo "::warning::DEB package bundling failed."
+              tauri build --bundles rpm && RPM_OK=1 || echo "::warning::RPM package bundling failed."
+              if [ "$DEB_OK" -eq 0 ] && [ "$RPM_OK" -eq 0 ]; then
+                echo "::error::Both Linux DEB and RPM builds failed."
+                exit 1
+              fi
+            fi
+            tauri build --bundles appimage || echo "::warning::AppImage bundling failed on ubuntu-24.04; DEB/RPM packages will still be uploaded."
+          else
+            tauri build --target "$TARGET_TRIPLE" --bundles app
+            tauri build --target "$TARGET_TRIPLE" --bundles dmg || echo "::warning::DMG bundling failed; universal .app.tar.gz will still be uploaded."
+          fi
+
+      - name: Stage Built Installers
+        id: stage
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        shell: bash
+        env:
           VERSION: ${{ needs.prepare.outputs.clean_version }}
+          TARGET_TRIPLE: ${{ matrix.target_triple }}
         run: |
           node <<'EOF'
           const fs = require('fs');
@@ -238,31 +291,13 @@ jobs:
           const { execFileSync } = require('child_process');
 
           const outDir = path.resolve('staged-artifacts');
+          fs.rmSync(outDir, { recursive: true, force: true });
           fs.mkdirSync(outDir, { recursive: true });
 
           const version = process.env.VERSION || '0.0.0';
+          const targetTriple = (process.env.TARGET_TRIPLE || '').trim();
           const INSTALLER_EXTS = ['.msi', '.exe', '.dmg', '.appimage', '.deb', '.rpm', '.tar.gz', '.zip'];
-          const candidates = new Set();
 
-          // 1. Collect paths reported by tauri-action (safely parsed)
-          if (process.env.ARTIFACT_PATHS) {
-            try {
-              const parsed = JSON.parse(process.env.ARTIFACT_PATHS);
-              if (Array.isArray(parsed)) {
-                for (const p of parsed) {
-                  if (typeof p === 'string' && p.trim()) {
-                    candidates.add(p.trim());
-                  }
-                }
-              }
-            } catch (err) {
-              console.warn(`::warning::Could not parse artifactPaths output (${err.message}). Falling back to bundle directory scan.`);
-            }
-          } else {
-            console.warn('::warning::tauri-action returned empty artifactPaths. Falling back to bundle directory scan.');
-          }
-
-          // 2. Always scan src-tauri/target/**/release/bundle as a fallback
           function walkBundleDir(dir, results) {
             if (!fs.existsSync(dir)) return;
             for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -270,11 +305,12 @@ jobs:
               if (entry.isDirectory()) {
                 if (entry.name.endsWith('.app')) {
                   results.push(full);
-                } else {
+                } else if (!entry.name.endsWith('.AppDir')) {
                   walkBundleDir(full, results);
                 }
               } else if (entry.isFile()) {
                 const lower = entry.name.toLowerCase();
+                if (lower.startsWith('rw.') && lower.endsWith('.dmg')) continue;
                 if (INSTALLER_EXTS.some((ext) => lower.endsWith(ext))) {
                   results.push(full);
                 }
@@ -284,35 +320,43 @@ jobs:
 
           const targetDir = path.resolve('src-tauri', 'target');
           const foundBundlePaths = [];
+
           if (fs.existsSync(targetDir)) {
-            const directBundle = path.join(targetDir, 'release', 'bundle');
-            walkBundleDir(directBundle, foundBundlePaths);
-            for (const entry of fs.readdirSync(targetDir, { withFileTypes: true })) {
-              if (!entry.isDirectory() || entry.name === 'release' || entry.name === 'debug') continue;
-              walkBundleDir(path.join(targetDir, entry.name, 'release', 'bundle'), foundBundlePaths);
+            if (targetTriple) {
+              walkBundleDir(path.join(targetDir, targetTriple, 'release', 'bundle'), foundBundlePaths);
+            }
+            if (foundBundlePaths.length === 0) {
+              walkBundleDir(path.join(targetDir, 'release', 'bundle'), foundBundlePaths);
+              for (const entry of fs.readdirSync(targetDir, { withFileTypes: true })) {
+                if (!entry.isDirectory() || entry.name === 'release' || entry.name === 'debug' || entry.name === targetTriple) continue;
+                walkBundleDir(path.join(targetDir, entry.name, 'release', 'bundle'), foundBundlePaths);
+              }
             }
           }
 
-          console.log(`Bundle scan discovered ${foundBundlePaths.length} file/bundle entries:`);
+          console.log(`Bundle scan discovered ${foundBundlePaths.length} entries:`);
           for (const p of foundBundlePaths) {
             console.log(`  - ${p}`);
-            candidates.add(p);
           }
 
+          const archLabel = targetTriple === 'universal-apple-darwin' ? 'universal' : (targetTriple || 'desktop');
           let count = 0;
           const copiedNames = new Set();
-          for (const raw of candidates) {
+
+          for (const raw of foundBundlePaths) {
             let src = raw;
             if (src.endsWith('.app')) {
               const existingArchive = `${src}.tar.gz`;
               if (fs.existsSync(existingArchive) && fs.statSync(existingArchive).isFile()) {
                 src = existingArchive;
               } else if (fs.existsSync(src) && fs.statSync(src).isDirectory()) {
-                const archivePath = path.join(outDir, `PlanTerra_${version}_universal.app.tar.gz`);
+                const archiveName = `PlanTerra_${version}_${archLabel}.app.tar.gz`;
+                const archivePath = path.join(outDir, archiveName);
                 try {
                   execFileSync('tar', ['-czf', archivePath, '-C', path.dirname(src), path.basename(src)], { stdio: 'inherit' });
-                  console.log(`Archived macOS .app -> ${path.basename(archivePath)}`);
-                  copiedNames.add(path.basename(archivePath));
+                  const sizeMb = (fs.statSync(archivePath).size / (1024 * 1024)).toFixed(2);
+                  console.log(`Archived macOS .app -> ${archiveName} (${sizeMb} MB)`);
+                  copiedNames.add(archiveName);
                   count += 1;
                 } catch (err) {
                   console.warn(`::warning::Could not tar ${src}: ${err.message}`);
@@ -327,25 +371,31 @@ jobs:
 
             let name = path.basename(src);
             if (name === 'PlanTerra.app.tar.gz') {
-              name = `PlanTerra_${version}_universal.app.tar.gz`;
+              name = `PlanTerra_${version}_${archLabel}.app.tar.gz`;
             }
             if (copiedNames.has(name)) continue;
 
-            fs.copyFileSync(src, path.join(outDir, name));
-            const sizeMb = (fs.statSync(path.join(outDir, name)).size / (1024 * 1024)).toFixed(2);
+            const dest = path.join(outDir, name);
+            fs.copyFileSync(src, dest);
+            const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
             console.log(`Staged: ${name} (${sizeMb} MB)`);
             copiedNames.add(name);
             count += 1;
           }
 
+          if (process.env.GITHUB_OUTPUT) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `count=${count}\n`);
+          }
+
           if (count === 0) {
-            console.error('::error::No Tauri installer files were found in artifactPaths or src-tauri/target/**/release/bundle.');
+            console.error('::error::No Tauri installer files were found under src-tauri/target/**/release/bundle.');
             process.exit(1);
           }
           EOF
 
       - name: Upload Desktop Build Artifact
-        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.stage.outcome == 'success' && steps.stage.outputs.count != '0' && steps.stage.outputs.count != '' }}
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}
           path: staged-artifacts/*
@@ -389,13 +439,14 @@ jobs:
         env:
           VERSION_TAG: ${{ needs.prepare.outputs.version_tag }}
         run: |
+          rm -rf staged-web "planterra-web-${VERSION_TAG}"
           mkdir -p staged-web "planterra-web-${VERSION_TAG}"
           cp -r dist server.ts package.json package-lock.json .env.example README.md "planterra-web-${VERSION_TAG}/"
           tar -czf "staged-web/planterra-web-${VERSION_TAG}.tar.gz" "planterra-web-${VERSION_TAG}"
           ls -lh staged-web/
 
       - name: Upload Web Package Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: planterra-web
           path: staged-web/*.tar.gz
@@ -441,11 +492,13 @@ jobs:
           tags: |
             type=raw,value=${{ needs.prepare.outputs.image_tag }}
             type=raw,value=v${{ needs.prepare.outputs.image_tag }}
+            type=raw,value=${{ github.ref_name }},enable=${{ needs.prepare.outputs.is_rolling == 'true' }}
             type=raw,value=latest,enable=${{ needs.prepare.outputs.is_prerelease != 'true' && needs.prepare.outputs.is_draft != 'true' }}
           labels: |
             org.opencontainers.image.title=PlanTerra
             org.opencontainers.image.version=${{ needs.prepare.outputs.clean_version }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Build & Push Container Image
         uses: docker/build-push-action@v6
@@ -453,6 +506,7 @@ jobs:
           context: .
           file: ./Dockerfile
           push: ${{ needs.prepare.outputs.is_draft != 'true' }}
+          provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -473,52 +527,141 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
       - name: Download All Built Artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
+        continue-on-error: true
         with:
           path: downloaded-artifacts
 
-      - name: Flatten Assets & Generate SHA256 Checksums
+      - name: Flatten Assets, Generate Checksums & Build Release Notes
+        env:
+          VERSION_TAG: ${{ needs.prepare.outputs.version_tag }}
+          IMAGE_NAME: ${{ needs.prepare.outputs.image_name }}
+          IMAGE_TAG: ${{ needs.prepare.outputs.image_tag }}
+          IS_DRAFT: ${{ needs.prepare.outputs.is_draft }}
+          DESKTOP_RESULT: ${{ needs.build-desktop.result }}
+          WEB_RESULT: ${{ needs.build-web.result }}
+          CONTAINER_RESULT: ${{ needs.publish-container.result }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
         run: |
+          set -euo pipefail
+          rm -rf release-assets
           mkdir -p downloaded-artifacts release-assets
-          rm -f release-assets/SHA256SUMS.txt
-          find downloaded-artifacts -type f -exec cp -v {} release-assets/ \;
+
+          while IFS= read -r -d '' file; do
+            base="$(basename "$file")"
+            cp -vf "$file" "release-assets/$base"
+          done < <(find downloaded-artifacts -type f -print0)
+
           if [ -z "$(ls -A release-assets)" ]; then
             echo "::error::No release assets were uploaded by any build job."
             exit 1
           fi
-          (cd release-assets && sha256sum * | sort -k2 > /tmp/SHA256SUMS.txt)
+
+          rm -f release-assets/SHA256SUMS.txt
+          (cd release-assets && sha256sum -- * | sort -k2 > /tmp/SHA256SUMS.txt)
           mv /tmp/SHA256SUMS.txt release-assets/SHA256SUMS.txt
           ls -lh release-assets/
 
+          node <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
+
+          const dir = path.resolve('release-assets');
+          const files = fs.readdirSync(dir).sort((a, b) => a.localeCompare(b));
+          const serverUrl = process.env.SERVER_URL || 'https://github.com';
+          const repo = process.env.REPOSITORY || '';
+          const repoName = (repo.split('/')[1] || '').toLowerCase();
+          const tag = process.env.VERSION_TAG || '';
+          const imageName = process.env.IMAGE_NAME || '';
+          const imageTag = process.env.IMAGE_TAG || '';
+          const isDraft = process.env.IS_DRAFT === 'true';
+
+          function formatBytes(bytes) {
+            if (bytes < 1024) return `${bytes} B`;
+            if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+            return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+          }
+
+          const fileRows = files.map((name) => {
+            const size = formatBytes(fs.statSync(path.join(dir, name)).size);
+            if (isDraft) {
+              return `- \`${name}\` (${size})`;
+            }
+            const url = `${serverUrl}/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
+            return `- [\`${name}\`](${url}) (${size})`;
+          });
+
+          const packagesUrl = `${serverUrl}/${repo}/pkgs/container/${encodeURIComponent(repoName)}`;
+          const body = [
+            '### Build Status Summary',
+            `- **Desktop Matrix (Windows / Linux / macOS):** \`${process.env.DESKTOP_RESULT}\``,
+            `- **Web / Server Archive:** \`${process.env.WEB_RESULT}\``,
+            `- **Container Package (GHCR):** \`${process.env.CONTAINER_RESULT}\``,
+            '',
+            '### Attached Downloads',
+            ...fileRows,
+            '',
+            '### Platform Guide',
+            '- **Windows (x64):** `.msi` and `-setup.exe` installers',
+            '- **macOS (Universal):** `.dmg` disk image and `.app.tar.gz` archive (Apple Silicon & Intel)',
+            '- **Linux (x64):** `.AppImage`, `.deb`, and `.rpm` packages',
+            `- **Web / Server Bundle:** \`planterra-web-${tag}.tar.gz\` (extract, run \`npm install --legacy-peer-deps\`, then \`NODE_ENV=production npm start\`)`,
+            '- **Checksums:** `SHA256SUMS.txt`',
+            '',
+            '### Container Package (GitHub Packages)',
+            `View in GitHub Packages: ${packagesUrl}`,
+            '',
+            '```bash',
+            `docker pull ${imageName}:${imageTag}`,
+            `docker run -p 3000:3000 -e GEMINI_API_KEY="your-key" ${imageName}:${imageTag}`,
+            '```',
+            '',
+          ].join('\n');
+
+          fs.writeFileSync('/tmp/release-body.md', body, 'utf8');
+          EOF
+
+      - name: Sync Rolling Release Tag
+        if: needs.prepare.outputs.is_rolling == 'true' && needs.prepare.outputs.is_draft != 'true'
+        env:
+          VERSION_TAG: ${{ needs.prepare.outputs.version_tag }}
+        run: |
+          git tag -f "$VERSION_TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$VERSION_TAG" || echo "::warning::Could not move existing tag ${VERSION_TAG}; proceeding to update release assets."
+
       - name: Create or Update GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
+          token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ needs.prepare.outputs.version_tag }}
           target_commitish: ${{ github.sha }}
           name: PlanTerra ${{ needs.prepare.outputs.version_tag }}
           draft: ${{ needs.prepare.outputs.is_draft == 'true' }}
           prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.prepare.outputs.is_draft != 'true' && needs.prepare.outputs.is_prerelease != 'true' && 'true' || 'false' }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           overwrite_files: true
+          body_path: /tmp/release-body.md
           files: release-assets/*
-          body: |
-            ### Build Status Summary
-            - **Desktop Matrix (Windows / Linux / macOS):** `${{ needs.build-desktop.result }}`
-            - **Web / Server Archive:** `${{ needs.build-web.result }}`
-            - **Container Package (GHCR):** `${{ needs.publish-container.result }}`
 
-            ### Downloads
-            - **Windows (x64)**: `.msi` and `-setup.exe` installers
-            - **macOS (Universal)**: `.dmg` disk image and `.app.tar.gz` archive (Apple Silicon & Intel)
-            - **Linux (x64)**: `.AppImage`, `.deb`, and `.rpm` packages
-            - **Web / Server Bundle**: `planterra-web-${{ needs.prepare.outputs.version_tag }}.tar.gz` (extract, run `npm install --legacy-peer-deps`, then `NODE_ENV=production npm start`)
-            - **Checksums**: `SHA256SUMS.txt`
-
-            ### Container Package (GitHub Packages)
-            Published automatically for non-draft releases:
-            ```bash
-            docker pull ${{ needs.prepare.outputs.image_name }}:${{ needs.prepare.outputs.image_tag }}
-            docker run -p 3000:3000 -e GEMINI_API_KEY="your-key" ${{ needs.prepare.outputs.image_name }}:${{ needs.prepare.outputs.image_tag }}
-            ```
+      - name: Write Workflow Summary
+        env:
+          VERSION_TAG: ${{ needs.prepare.outputs.version_tag }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          {
+            echo "## Published PlanTerra ${VERSION_TAG}"
+            echo ""
+            echo "- **GitHub Releases:** ${SERVER_URL}/${REPOSITORY}/releases/tag/${VERSION_TAG}"
+            echo ""
+            cat /tmp/release-body.md
+          } >> "$GITHUB_STEP_SUMMARY"
