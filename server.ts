@@ -1257,7 +1257,7 @@ app.get('/api/region/detect', async (req: Request, res: Response) => {
       nominatimUrl.searchParams.set('format', 'jsonv2');
       nominatimUrl.searchParams.set('lat', roundedLat);
       nominatimUrl.searchParams.set('lon', roundedLon);
-      nominatimUrl.searchParams.set('zoom', '8');
+      nominatimUrl.searchParams.set('zoom', '10');
       nominatimUrl.searchParams.set('accept-language', 'en');
       const resp = await fetch(nominatimUrl.toString(), {
         headers: { 'User-Agent': 'PlanTerra-ProjectPlanner/1.0' },
@@ -1272,7 +1272,15 @@ app.get('/api/region/detect', async (req: Request, res: Response) => {
       const countryCode =
         REGION_ISO2_RE.test(rawCode) && !IGNORED_REGION_CODES.has(rawCode) ? rawCode : null;
       const countryName = typeof addr.country === 'string' && addr.country.trim() ? addr.country.trim().slice(0, 80) : null;
-      const rawCity = addr.city || addr.town || addr.state || addr.region || addr.county;
+      const rawCity =
+        addr.city ||
+        addr.town ||
+        addr.village ||
+        addr.municipality ||
+        addr.suburb ||
+        addr.state ||
+        addr.region ||
+        addr.county;
       const city = typeof rawCity === 'string' && rawCity.trim() ? rawCity.trim().slice(0, 80) : null;
 
       if (gpsRegionCache.size >= GPS_REGION_CACHE_MAX) {

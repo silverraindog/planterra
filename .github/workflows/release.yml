@@ -545,6 +545,7 @@ jobs:
           tags: |
             type=raw,value=${{ needs.prepare.outputs.image_tag }}
             type=raw,value=v${{ needs.prepare.outputs.image_tag }}
+            type=sha,prefix=sha-,format=short
             type=raw,value=${{ github.ref_name }},enable=${{ needs.prepare.outputs.is_rolling == 'true' }}
             type=raw,value=latest,enable=${{ needs.prepare.outputs.is_prerelease != 'true' && needs.prepare.outputs.is_draft != 'true' }}
           labels: |

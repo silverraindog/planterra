@@ -16,6 +16,13 @@ export interface OllamaModelInfo {
   format: string;
 }
 
+export interface OllamaQueryResult {
+  endpoint: string;
+  models: OllamaModelInfo[];
+  source: 'ollama' | 'openai';
+  usedFallbackHost?: boolean;
+}
+
 export interface OllamaGenerateResult {
   model: string;
   text: string;
@@ -51,8 +58,9 @@ export function isLoopbackHostname(hostname: string): boolean {
 /**
  * Validates and normalizes an Ollama base endpoint URL.
  * Accepts http/https URLs (defaulting to http:// when scheme is omitted),
- * strips accidental API suffixes (/api/tags, /api, /v1), query strings, and hashes,
- * and rejects unsafe schemes, embedded credentials, and cloud metadata hosts.
+ * rewrites 0.0.0.0 to localhost for browser compatibility,
+ * strips accidental API suffixes (/api/tags, /api/generate, /v1/models, /api, /v1),
+ * query strings, and hashes, and rejects unsafe schemes, credentials, and metadata hosts.
  */
 export function normalizeOllamaEndpoint(input: string): string | null {
   let trimmed = input.trim();
@@ -77,11 +85,50 @@ export function normalizeOllamaEndpoint(input: string): string | null {
   if (parsed.username || parsed.password) return null;
   if (!parsed.hostname || isLinkLocalMetadataHost(parsed.hostname)) return null;
 
+  // Browsers cannot connect to 0.0.0.0 directly; rewrite to localhost.
+  if (parsed.hostname === '0.0.0.0') {
+    parsed.hostname = 'localhost';
+  }
+
   let pathname = parsed.pathname.replace(/\/+$/, '');
-  pathname = pathname.replace(/\/(?:api\/(?:tags|generate|chat|version)|api|v1)$/i, '');
+  pathname = pathname.replace(/\/(?:api\/(?:tags|generate|chat|version|ps)|v1\/models|api|v1)$/i, '');
   pathname = pathname.replace(/\/+$/, '');
 
   return `${parsed.origin}${pathname}`;
+}
+
+export function getIpv4LoopbackFallback(endpoint: string): string | null {
+  try {
+    const parsed = new URL(endpoint);
+    if (parsed.hostname.toLowerCase() === 'localhost') {
+      parsed.hostname = '127.0.0.1';
+      return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+    }
+    if (parsed.hostname === '127.0.0.1') {
+      parsed.hostname = 'localhost';
+      return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function getOllamaCorsOrigin(): string {
+  if (typeof window !== 'undefined' && window.location.origin && window.location.origin !== 'null') {
+    return window.location.origin;
+  }
+  return 'http://localhost:3000';
+}
+
+export function getOllamaCorsCommand(): string {
+  return `OLLAMA_ORIGINS="${getOllamaCorsOrigin()}" ollama serve`;
+}
+
+function createTimeoutFetch(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException('Request timed out', 'TimeoutError')), timeoutMs);
+  return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
 export function loadOllamaConfig(): OllamaConfig {
@@ -142,16 +189,34 @@ export function isMixedContentEndpoint(endpoint: string): boolean {
   }
 }
 
+export function isHttpsToLocalhostOrigin(endpoint: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const parsed = new URL(endpoint);
+    return (
+      window.location.protocol === 'https:' &&
+      parsed.protocol === 'http:' &&
+      isLoopbackHostname(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function buildConnectionErrorMessage(endpoint: string, err: unknown): string {
-  if (err instanceof DOMException && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+  if (
+    (err instanceof DOMException && (err.name === 'TimeoutError' || err.name === 'AbortError')) ||
+    (err instanceof Error && err.name === 'TimeoutError')
+  ) {
     return `Connection to ${endpoint} timed out. Make sure Ollama is running and reachable.`;
   }
   if (isMixedContentEndpoint(endpoint)) {
-    return `This page is loaded over HTTPS, so the browser blocks plain HTTP requests to non-localhost addresses (${endpoint}). Use http://localhost:11434, an HTTPS endpoint, or the desktop/local app.`;
+    return `This page is loaded over HTTPS, so the browser blocks plain HTTP requests to non-localhost addresses (${endpoint}). Use http://localhost:11434, an HTTPS endpoint, or the desktop app.`;
   }
-  const originHint = typeof window !== 'undefined' && window.location.origin && window.location.origin !== 'null'
-    ? window.location.origin
-    : 'http://localhost:3000';
+  const originHint = getOllamaCorsOrigin();
+  if (isHttpsToLocalhostOrigin(endpoint)) {
+    return `Could not reach ${endpoint} from this HTTPS page. Browser Private Network Access or CORS blocks local requests unless Ollama allows "${originHint}". Start Ollama with OLLAMA_ORIGINS="${originHint}" ollama serve (and allow local network access if prompted).`;
+  }
   return `Could not reach Ollama at ${endpoint}. Confirm Ollama is running (ollama serve), and if blocked by browser CORS, start it with OLLAMA_ORIGINS="${originHint}".`;
 }
 
@@ -168,36 +233,13 @@ interface RawOllamaTagModel {
   } | null;
 }
 
-/**
- * Queries a user-configured Ollama server directly from the client (GET /api/tags).
- */
-export async function fetchOllamaModels(endpoint: string): Promise<OllamaModelInfo[]> {
-  const normalized = normalizeOllamaEndpoint(endpoint);
-  if (!normalized) {
-    throw new Error('Enter a valid http:// or https:// Ollama endpoint (for example: http://localhost:11434).');
-  }
+interface RawOpenAiModel {
+  id?: unknown;
+  owned_by?: unknown;
+}
 
-  let resp: Response;
-  try {
-    // Omit custom headers on GET so browsers avoid an unnecessary CORS preflight.
-    resp = await fetch(`${normalized}/api/tags`, {
-      method: 'GET',
-      signal: AbortSignal.timeout(8000),
-    });
-  } catch (err: unknown) {
-    throw new Error(buildConnectionErrorMessage(normalized, err));
-  }
-
-  if (!resp.ok) {
-    throw new Error(`Ollama returned HTTP ${resp.status} from /api/tags.`);
-  }
-
-  const data = (await resp.json().catch(() => null)) as { models?: unknown } | null;
-  if (!data || typeof data !== 'object' || !Array.isArray(data.models)) {
-    throw new Error(`Unexpected response from ${normalized}/api/tags. Confirm this URL points to an Ollama server.`);
-  }
-
-  const models: OllamaModelInfo[] = (data.models as RawOllamaTagModel[])
+function parseOllamaTagModels(rawList: unknown[]): OllamaModelInfo[] {
+  return (rawList as RawOllamaTagModel[])
     .slice(0, 200)
     .map((item) => {
       const name = typeof item?.name === 'string' && item.name.trim()
@@ -218,8 +260,105 @@ export async function fetchOllamaModels(endpoint: string): Promise<OllamaModelIn
     })
     .filter((m) => m.name.length > 0)
     .sort((a, b) => a.name.localeCompare(b.name));
+}
 
-  return models;
+function parseOpenAiModels(rawList: unknown[]): OllamaModelInfo[] {
+  return (rawList as RawOpenAiModel[])
+    .slice(0, 200)
+    .map((item) => ({
+      name: typeof item?.id === 'string' ? item.id.trim() : '',
+      size: 0,
+      modifiedAt: '',
+      family: typeof item?.owned_by === 'string' ? item.owned_by.trim() : '',
+      parameterSize: '',
+      quantizationLevel: '',
+      format: '',
+    }))
+    .filter((m) => m.name.length > 0)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function querySingleEndpoint(baseUrl: string): Promise<{ models: OllamaModelInfo[]; source: 'ollama' | 'openai' }> {
+  // Omit custom headers on GET so browsers avoid an unnecessary CORS preflight.
+  const resp = await createTimeoutFetch(`${baseUrl}/api/tags`, { method: 'GET' }, 8000);
+
+  // If the endpoint speaks the OpenAI-compatible /v1/models route instead of /api/tags, try it.
+  if (resp.status === 404 || resp.status === 405) {
+    const v1Resp = await createTimeoutFetch(`${baseUrl}/v1/models`, { method: 'GET' }, 8000);
+    if (!v1Resp.ok) {
+      throw new Error(`Endpoint returned HTTP ${resp.status} on /api/tags and HTTP ${v1Resp.status} on /v1/models.`);
+    }
+    const v1Data = (await v1Resp.json().catch(() => null)) as { data?: unknown } | null;
+    if (!v1Data || typeof v1Data !== 'object' || !Array.isArray(v1Data.data)) {
+      throw new Error(`Unexpected response from ${baseUrl}/v1/models.`);
+    }
+    return { models: parseOpenAiModels(v1Data.data), source: 'openai' };
+  }
+
+  if (!resp.ok) {
+    throw new Error(`Ollama returned HTTP ${resp.status} from /api/tags.`);
+  }
+
+  const data = (await resp.json().catch(() => null)) as { models?: unknown } | null;
+  if (!data || typeof data !== 'object') {
+    throw new Error(`Unexpected response from ${baseUrl}/api/tags. Confirm this URL points to an Ollama server.`);
+  }
+
+  // Some Ollama versions return { "models": null } when no models have been pulled yet.
+  if (data.models === null) {
+    return { models: [], source: 'ollama' };
+  }
+  if (!Array.isArray(data.models)) {
+    throw new Error(`Unexpected response from ${baseUrl}/api/tags. Confirm this URL points to an Ollama server.`);
+  }
+
+  return { models: parseOllamaTagModels(data.models), source: 'ollama' };
+}
+
+/**
+ * Queries a user-configured Ollama server directly from the client.
+ * Automatically tries the IPv4/localhost loopback counterpart if the first host fails
+ * due to a network error (common when localhost resolves to ::1 while Ollama listens on 127.0.0.1).
+ */
+export async function queryOllamaModels(endpoint: string): Promise<OllamaQueryResult> {
+  const normalized = normalizeOllamaEndpoint(endpoint);
+  if (!normalized) {
+    throw new Error('Enter a valid http:// or https:// Ollama endpoint (for example: http://localhost:11434).');
+  }
+
+  try {
+    const res = await querySingleEndpoint(normalized);
+    return { endpoint: normalized, models: res.models, source: res.source };
+  } catch (firstErr: unknown) {
+    const isNetworkOrTimeout =
+      firstErr instanceof TypeError ||
+      (firstErr instanceof DOMException && (firstErr.name === 'TimeoutError' || firstErr.name === 'AbortError'));
+
+    const fallbackUrl = isNetworkOrTimeout ? getIpv4LoopbackFallback(normalized) : null;
+    if (fallbackUrl) {
+      try {
+        const res = await querySingleEndpoint(fallbackUrl);
+        return {
+          endpoint: fallbackUrl,
+          models: res.models,
+          source: res.source,
+          usedFallbackHost: true,
+        };
+      } catch {
+        // Report the original endpoint error so the hint matches what the user entered.
+      }
+    }
+
+    if (isNetworkOrTimeout) {
+      throw new Error(buildConnectionErrorMessage(normalized, firstErr));
+    }
+    throw firstErr instanceof Error ? firstErr : new Error(buildConnectionErrorMessage(normalized, firstErr));
+  }
+}
+
+export async function fetchOllamaModels(endpoint: string): Promise<OllamaModelInfo[]> {
+  const result = await queryOllamaModels(endpoint);
+  return result.models;
 }
 
 /**
@@ -244,21 +383,36 @@ export async function promptOllamaModel(
     throw new Error('Enter a prompt to test.');
   }
 
+  const doPost = (baseUrl: string) =>
+    createTimeoutFetch(
+      `${baseUrl}/api/generate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: cleanModel,
+          prompt: cleanPrompt,
+          ...(system && system.trim() ? { system: system.trim() } : {}),
+          stream: false,
+        }),
+      },
+      60000,
+    );
+
   let resp: Response;
   try {
-    resp = await fetch(`${normalized}/api/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: cleanModel,
-        prompt: cleanPrompt,
-        ...(system && system.trim() ? { system: system.trim() } : {}),
-        stream: false,
-      }),
-      signal: AbortSignal.timeout(60000),
-    });
+    resp = await doPost(normalized);
   } catch (err: unknown) {
-    throw new Error(buildConnectionErrorMessage(normalized, err));
+    const fallbackUrl = getIpv4LoopbackFallback(normalized);
+    if (fallbackUrl && err instanceof TypeError) {
+      try {
+        resp = await doPost(fallbackUrl);
+      } catch (fallbackErr: unknown) {
+        throw new Error(buildConnectionErrorMessage(normalized, fallbackErr));
+      }
+    } else {
+      throw new Error(buildConnectionErrorMessage(normalized, err));
+    }
   }
 
   const data = (await resp.json().catch(() => null)) as {

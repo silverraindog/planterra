@@ -15,9 +15,9 @@ import {
   DEFAULT_OLLAMA_ENDPOINT,
   OllamaConfig,
   OllamaModelInfo,
-  fetchOllamaModels,
   normalizeOllamaEndpoint,
   promptOllamaModel,
+  queryOllamaModels,
 } from '../services/ollamaService';
 import { RigProviderStatus } from '../types/project';
 
@@ -98,15 +98,22 @@ pub async fn prompt_gemini(preamble: &str, user_prompt: &str) -> Result<String> 
     setIsQueryingOllama(true);
     setOllamaError(null);
     try {
-      const models = await fetchOllamaModels(normalized);
-      onOllamaModelsLoaded?.(models);
-      if (!ollamaConfig.endpoint || (models.length > 0 && !models.some((m) => m.name === ollamaConfig.selectedModel))) {
+      const result = await queryOllamaModels(normalized);
+      onOllamaModelsLoaded?.(result.models);
+      const endpointChanged = result.endpoint !== ollamaConfig.endpoint;
+      const shouldUpdateSelected =
+        result.models.length > 0 && !result.models.some((m) => m.name === ollamaConfig.selectedModel);
+      if (!ollamaConfig.endpoint || endpointChanged || shouldUpdateSelected) {
         onUpdateOllamaConfig?.({
-          endpoint: normalized,
-          selectedModel: models[0]?.name || '',
+          endpoint: result.endpoint,
+          selectedModel: shouldUpdateSelected
+            ? result.models[0]?.name || ''
+            : result.models.length === 0
+              ? ''
+              : ollamaConfig.selectedModel,
         });
       }
-      if (models.length === 0) {
+      if (result.models.length === 0) {
         setOllamaError('Connected to Ollama, but no models are installed yet.');
       }
     } catch (err: unknown) {

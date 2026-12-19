@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 
 import { PROJECT_TEMPLATES, ProjectTemplateDefinition } from '../services/projectTemplatesService';
+import { detectRegionWithGps, lookupLocationByName } from '../services/regionService';
 
 interface NewProjectModalProps {
   isOpen: boolean;
@@ -44,6 +45,9 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   const [environmentConditions, setEnvironmentConditions] = useState('Outdoor / Workshop site');
   const [primaryMedium, setPrimaryMedium] = useState('Timber, hardware, electrical');
   const [generationStep, setGenerationStep] = useState(0);
+  const [isLocating, setIsLocating] = useState(false);
+  const [isSearchingLocation, setIsSearchingLocation] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -87,17 +91,38 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
     setPrimaryMedium(tmpl.primaryMedium);
   };
 
-  const handleDetectLocation = () => {
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const lat = pos.coords.latitude;
-          const detectedHemisphere = lat < 0 ? 'Southern' : 'Northern';
-          setHemisphere(detectedHemisphere);
-          setLocation(`Lat: ${lat.toFixed(2)}, Lon: ${pos.coords.longitude.toFixed(2)} (${detectedHemisphere})`);
-        },
-        () => {}
-      );
+  const handleDetectLocation = async () => {
+    setLocationError(null);
+    setIsLocating(true);
+    try {
+      const result = await detectRegionWithGps();
+      setHemisphere(result.latitude < 0 ? 'Southern' : 'Northern');
+      setLocation(result.label || result.city || result.countryName || `${result.latitude.toFixed(2)}, ${result.longitude.toFixed(2)}`);
+      try {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (tz) setTimezone(tz);
+      } catch {
+        // Keep existing timezone if browser cannot detect one
+      }
+    } catch (err: unknown) {
+      setLocationError(err instanceof Error ? err.message : 'Unable to detect your location. Try searching by city name.');
+    } finally {
+      setIsLocating(false);
+    }
+  };
+
+  const handleFindLocation = async () => {
+    setLocationError(null);
+    setIsSearchingLocation(true);
+    try {
+      const result = await lookupLocationByName(location);
+      setLocation(result.label || result.city);
+      setHemisphere(result.hemisphere);
+      if (result.timezone) setTimezone(result.timezone);
+    } catch (err: unknown) {
+      setLocationError(err instanceof Error ? err.message : 'No matching location found.');
+    } finally {
+      setIsSearchingLocation(false);
     }
   };
 
@@ -306,20 +331,31 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
 
             {/* Location & Timezone (For Seasonal Weather Awareness) */}
             <div className="bg-paper-100/80 dark:bg-stone-850/60 p-3.5 rounded-xl border border-paper-300 dark:border-stone-750 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-800 dark:text-stone-200">
                   <Compass className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                   <span>Geographic Context &amp; Seasonal Timezone</span>
                 </div>
                 <button
                   type="button"
-                  onClick={handleDetectLocation}
-                  className="text-[11px] text-sky-700 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300 font-medium flex items-center gap-1"
+                  onClick={() => void handleDetectLocation()}
+                  disabled={isLocating || isSearchingLocation}
+                  className="text-[11px] text-sky-700 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300 font-medium flex items-center gap-1 disabled:opacity-50"
                 >
-                  <MapPin className="w-3 h-3" />
-                  Auto-Detect GPS
+                  {isLocating ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <MapPin className="w-3 h-3" />
+                  )}
+                  {isLocating ? 'Detecting…' : 'Auto-Detect GPS'}
                 </button>
               </div>
+
+              {locationError && (
+                <p role="alert" className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                  {locationError}
+                </p>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -327,13 +363,38 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                     <MapPin className="w-3 h-3 text-stone-500 dark:text-stone-400" />
                     Location
                   </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. London or Johannesburg"
-                    value={location}
-                    onChange={(e) => setLocation(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-sky-600 dark:focus:border-sky-500"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="e.g. London or Cape Town"
+                      value={location}
+                      onChange={(e) => {
+                        setLocation(e.target.value);
+                        if (locationError) setLocationError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleFindLocation();
+                        }
+                      }}
+                      className="flex-1 min-w-0 px-2.5 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-sky-600 dark:focus:border-sky-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleFindLocation()}
+                      disabled={isSearchingLocation || isLocating || location.trim().length < 2}
+                      title="Look up city timezone and hemisphere"
+                      className="px-2 py-1.5 rounded-lg bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 text-stone-700 dark:text-stone-200 text-[11px] font-medium flex items-center gap-1 shrink-0 disabled:opacity-50"
+                    >
+                      {isSearchingLocation ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Search className="w-3 h-3" />
+                      )}
+                      <span>Find</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div>

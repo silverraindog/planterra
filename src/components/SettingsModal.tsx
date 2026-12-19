@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  Copy,
   Download,
   ExternalLink,
   GitBranch,
@@ -37,9 +38,10 @@ import {
   DEFAULT_OLLAMA_ENDPOINT,
   OllamaConfig,
   OllamaModelInfo,
-  fetchOllamaModels,
   formatModelSize,
+  getOllamaCorsCommand,
   normalizeOllamaEndpoint,
+  queryOllamaModels,
 } from '../services/ollamaService';
 
 interface SettingsModalProps {
@@ -95,6 +97,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [detectionError, setDetectionError] = useState<string | null>(null);
   const [ollamaInput, setOllamaInput] = useState(ollamaConfig.endpoint || DEFAULT_OLLAMA_ENDPOINT);
   const [ollamaError, setOllamaError] = useState<string | null>(null);
+  const [ollamaNotice, setOllamaNotice] = useState<string | null>(null);
+  const [copiedCors, setCopiedCors] = useState(false);
+  const [manualModelInput, setManualModelInput] = useState(ollamaConfig.selectedModel || '');
   const [isQueryingOllama, setIsQueryingOllama] = useState(false);
   const [hasQueriedOllama, setHasQueriedOllama] = useState(ollamaModels.length > 0);
   const [repoInput, setRepoInput] = useState(githubRepo);
@@ -105,11 +110,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [releaseError, setReleaseError] = useState<string | null>(null);
   const ollamaSectionRef = useRef<HTMLElement | null>(null);
   const githubSectionRef = useRef<HTMLElement | null>(null);
+  const skipNextOllamaErrorResetRef = useRef(false);
 
   useEffect(() => {
     setOllamaInput(ollamaConfig.endpoint || DEFAULT_OLLAMA_ENDPOINT);
+    if (skipNextOllamaErrorResetRef.current) {
+      skipNextOllamaErrorResetRef.current = false;
+      return;
+    }
     setOllamaError(null);
+    setOllamaNotice(null);
   }, [ollamaConfig.endpoint]);
+
+  useEffect(() => {
+    setManualModelInput(ollamaConfig.selectedModel || '');
+  }, [ollamaConfig.selectedModel]);
 
   useEffect(() => {
     if (ollamaModels.length > 0) setHasQueriedOllama(true);
@@ -126,6 +141,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!isOpen) return;
     setDetectionError(null);
     setOllamaError(null);
+    setOllamaNotice(null);
+    setCopiedCors(false);
     setRepoError(null);
     const targetRef =
       initialSection === 'github'
@@ -231,9 +248,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const ghUrls = getGitHubUrls(githubRepo);
 
+  const corsCommand = getOllamaCorsCommand();
+
   const handleSaveOllamaEndpoint = (e: React.FormEvent) => {
     e.preventDefault();
     setOllamaError(null);
+    setOllamaNotice(null);
     const trimmed = ollamaInput.trim();
     if (!trimmed) {
       onUpdateOllamaConfig({ endpoint: '', selectedModel: '' });
@@ -260,6 +280,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleQueryOllamaModels = async () => {
     setOllamaError(null);
+    setOllamaNotice(null);
+    setCopiedCors(false);
     const candidate = ollamaInput.trim() || ollamaConfig.endpoint || DEFAULT_OLLAMA_ENDPOINT;
     const normalized = normalizeOllamaEndpoint(candidate);
     if (!normalized) {
@@ -269,20 +291,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const endpointChanged = normalized !== ollamaConfig.endpoint;
     const baseSelected = endpointChanged ? '' : ollamaConfig.selectedModel;
     if (endpointChanged || !ollamaConfig.endpoint) {
+      skipNextOllamaErrorResetRef.current = true;
       onUpdateOllamaConfig({ endpoint: normalized, selectedModel: baseSelected });
     }
     setOllamaInput(normalized);
     setIsQueryingOllama(true);
     try {
-      const models = await fetchOllamaModels(normalized);
-      onOllamaModelsLoaded(models);
+      const result = await queryOllamaModels(normalized);
+      onOllamaModelsLoaded(result.models);
       setHasQueriedOllama(true);
-      const stillExists = baseSelected && models.some((m) => m.name === baseSelected);
-      if (models.length > 0 && !stillExists) {
-        onUpdateOllamaConfig({ endpoint: normalized, selectedModel: models[0].name });
-      } else if (models.length === 0 && baseSelected) {
-        onUpdateOllamaConfig({ endpoint: normalized, selectedModel: '' });
+      setOllamaInput(result.endpoint);
+      const stillExists = baseSelected && result.models.some((m) => m.name === baseSelected);
+      const nextSelected = result.models.length > 0
+        ? (stillExists ? baseSelected : result.models[0].name)
+        : '';
+      if (result.endpoint !== normalized || nextSelected !== baseSelected) {
+        skipNextOllamaErrorResetRef.current = true;
+        onUpdateOllamaConfig({ endpoint: result.endpoint, selectedModel: nextSelected });
       }
+      const notes: string[] = [];
+      if (result.usedFallbackHost) {
+        notes.push(`Connected via ${result.endpoint} (saved as your active endpoint).`);
+      }
+      if (result.source === 'openai') {
+        notes.push('Loaded models via the OpenAI-compatible /v1/models route.');
+      }
+      setOllamaNotice(notes.length > 0 ? notes.join(' ') : null);
     } catch (err: unknown) {
       onOllamaModelsLoaded([]);
       setHasQueriedOllama(false);
@@ -292,9 +326,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleSaveManualModel = (e: React.FormEvent) => {
+    e.preventDefault();
+    const modelName = manualModelInput.trim().slice(0, 200);
+    if (!modelName) return;
+    const normalized = normalizeOllamaEndpoint(ollamaInput.trim() || ollamaConfig.endpoint || DEFAULT_OLLAMA_ENDPOINT);
+    if (!normalized) {
+      setOllamaError('Enter a valid http:// or https:// endpoint before saving a model name.');
+      return;
+    }
+    skipNextOllamaErrorResetRef.current = true;
+    onUpdateOllamaConfig({ endpoint: normalized, selectedModel: modelName });
+    setOllamaInput(normalized);
+    setOllamaNotice(`Saved manual model "${modelName}".`);
+  };
+
+  const handleCopyCorsCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(corsCommand);
+      setCopiedCors(true);
+      setTimeout(() => setCopiedCors(false), 2000);
+    } catch {
+      // Clipboard API may be unavailable in restricted frames
+    }
+  };
+
   const handleClearOllama = () => {
     setOllamaInput(DEFAULT_OLLAMA_ENDPOINT);
+    setManualModelInput('');
     setOllamaError(null);
+    setOllamaNotice(null);
+    setCopiedCors(false);
     setHasQueriedOllama(false);
     onOllamaModelsLoaded([]);
     onUpdateOllamaConfig({ endpoint: '', selectedModel: '' });
@@ -687,8 +749,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {ollamaError && (
-                <p role="alert" className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
-                  {ollamaError}
+                <div className="space-y-2">
+                  <p role="alert" className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                    {ollamaError}
+                  </p>
+                  <div className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700">
+                    <code className="flex-1 min-w-0 text-[10px] font-mono text-stone-700 dark:text-stone-300 truncate">
+                      {corsCommand}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCorsCommand()}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-medium bg-paper-100 hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 shrink-0 transition-colors"
+                    >
+                      {copiedCors ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedCors ? 'Copied' : 'Copy command'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {ollamaNotice && !ollamaError && (
+                <p className="text-[11px] text-emerald-800 dark:text-emerald-300 leading-relaxed">
+                  {ollamaNotice}
                 </p>
               )}
 
@@ -763,11 +846,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </>
                   ) : (
                     <>
-                      Requests run directly from your browser or desktop app to <code className="font-mono">/api/tags</code>.
+                      Requests run directly from your browser or desktop app to <code className="font-mono">/api/tags</code> (with automatic <code className="font-mono">localhost</code> / <code className="font-mono">127.0.0.1</code> and <code className="font-mono">/v1/models</code> fallback).
                     </>
                   )}
                 </p>
               )}
+
+              <form onSubmit={handleSaveManualModel} className="pt-2 border-t border-paper-200 dark:border-stone-800 flex items-center gap-2">
+                <input
+                  type="text"
+                  value={manualModelInput}
+                  onChange={(e) => setManualModelInput(e.target.value)}
+                  placeholder="Or enter model name manually (e.g. llama3.2:latest)"
+                  aria-label="Manual Ollama model name"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-[11px] font-mono bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700 text-stone-900 dark:text-stone-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                />
+                <button
+                  type="submit"
+                  disabled={!manualModelInput.trim()}
+                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 transition-colors disabled:opacity-50 shrink-0"
+                >
+                  Use Model
+                </button>
+              </form>
             </div>
           </section>
 

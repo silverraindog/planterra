@@ -658,6 +658,56 @@ export function resolveRegion(
   });
 }
 
+async function reverseGeocodeClientNominatim(coords: {
+  latitude: number;
+  longitude: number;
+}): Promise<ServerRegionHint | null> {
+  try {
+    const roundedLat = (Math.round(coords.latitude * 20) / 20).toFixed(2);
+    const roundedLon = (Math.round(coords.longitude * 20) / 20).toFixed(2);
+    const url = new URL('https://nominatim.openstreetmap.org/reverse');
+    url.searchParams.set('format', 'jsonv2');
+    url.searchParams.set('lat', roundedLat);
+    url.searchParams.set('lon', roundedLon);
+    url.searchParams.set('zoom', '10');
+    url.searchParams.set('accept-language', 'en');
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    const resp = await fetch(url.toString(), { signal: controller.signal }).finally(() =>
+      clearTimeout(timer)
+    );
+    if (!resp.ok) return null;
+
+    const body = (await resp.json().catch(() => null)) as { address?: Record<string, unknown> } | null;
+    const addr = body?.address && typeof body.address === 'object' ? body.address : {};
+    const countryCode = normalizeCountryCode(addr.country_code);
+    const countryName = typeof addr.country === 'string' && addr.country.trim()
+      ? addr.country.trim().slice(0, 80)
+      : null;
+    const rawCity =
+      addr.city ||
+      addr.town ||
+      addr.village ||
+      addr.municipality ||
+      addr.suburb ||
+      addr.state ||
+      addr.region ||
+      addr.county;
+    const city = typeof rawCity === 'string' && rawCity.trim() ? rawCity.trim().slice(0, 80) : null;
+
+    if (!countryCode) return null;
+    return {
+      countryCode,
+      countryName,
+      city,
+      source: 'gps',
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchServerRegion(coords?: {
   latitude: number;
   longitude: number;
@@ -665,34 +715,121 @@ export async function fetchServerRegion(coords?: {
   const url = coords
     ? `/api/region/detect?lat=${encodeURIComponent(coords.latitude.toFixed(4))}&lon=${encodeURIComponent(coords.longitude.toFixed(4))}`
     : '/api/region/detect';
-  const res = await fetch(url);
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data || typeof data !== 'object') {
-    throw new Error(data?.error || `Region lookup failed (HTTP ${res.status}).`);
+
+  try {
+    const res = await fetch(url);
+    const data = await res.json().catch(() => null);
+    if (res.ok && data && typeof data === 'object') {
+      const source =
+        data.source === 'gps' || data.source === 'network' || data.source === 'accept-language'
+          ? data.source
+          : 'none';
+      const parsed: ServerRegionHint = {
+        countryCode: normalizeCountryCode(data.countryCode),
+        countryName: typeof data.countryName === 'string' ? data.countryName : null,
+        city: typeof data.city === 'string' ? data.city : null,
+        source,
+      };
+      if (parsed.countryCode || !coords) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Fall through to client-side lookup when backend API is unavailable (e.g. desktop app).
   }
-  const source =
-    data.source === 'gps' || data.source === 'network' || data.source === 'accept-language'
-      ? data.source
-      : 'none';
+
+  if (coords) {
+    const direct = await reverseGeocodeClientNominatim(coords);
+    if (direct) return direct;
+    throw new Error('Could not resolve those coordinates right now. Try searching by city name or selecting manually.');
+  }
+
+  return { countryCode: null, countryName: null, city: null, source: 'none' };
+}
+
+/**
+ * Looks up a city or region directly via Open-Meteo geocoding (works in both web and desktop builds).
+ */
+export async function lookupLocationByName(query: string): Promise<{
+  label: string;
+  city: string;
+  countryCode: string | null;
+  countryName: string | null;
+  timezone: string | null;
+  hemisphere: 'Northern' | 'Southern';
+  latitude: number;
+  longitude: number;
+}> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) {
+    throw new Error('Enter at least 2 characters to search for a city or region.');
+  }
+
+  const url = new URL('https://geocoding-api.open-meteo.com/v1/search');
+  url.searchParams.set('name', trimmed);
+  url.searchParams.set('count', '5');
+  url.searchParams.set('language', 'en');
+  url.searchParams.set('format', 'json');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  const resp = await fetch(url.toString(), { signal: controller.signal }).finally(() =>
+    clearTimeout(timer)
+  );
+  if (!resp.ok) {
+    throw new Error(`Location search failed (HTTP ${resp.status}).`);
+  }
+
+  const data = (await resp.json().catch(() => null)) as {
+    results?: Array<{
+      name?: unknown;
+      admin1?: unknown;
+      country?: unknown;
+      country_code?: unknown;
+      timezone?: unknown;
+      latitude?: unknown;
+      longitude?: unknown;
+    }>;
+  } | null;
+
+  const first = Array.isArray(data?.results) ? data.results[0] : undefined;
+  if (!first || typeof first.latitude !== 'number' || typeof first.longitude !== 'number') {
+    throw new Error(`No location found matching "${trimmed}". Try a nearby city name.`);
+  }
+
+  const city = typeof first.name === 'string' && first.name.trim() ? first.name.trim() : trimmed;
+  const region = typeof first.admin1 === 'string' && first.admin1.trim() ? first.admin1.trim() : null;
+  const countryName = typeof first.country === 'string' && first.country.trim() ? first.country.trim() : null;
+  const countryCode = normalizeCountryCode(first.country_code);
+  const timezone = typeof first.timezone === 'string' && first.timezone.trim() ? first.timezone.trim() : null;
+  const parts = [city, region && region !== city ? region : null, countryName].filter(Boolean);
+
   return {
-    countryCode: normalizeCountryCode(data.countryCode),
-    countryName: typeof data.countryName === 'string' ? data.countryName : null,
-    city: typeof data.city === 'string' ? data.city : null,
-    source,
+    label: parts.join(', '),
+    city,
+    countryCode,
+    countryName,
+    timezone,
+    hemisphere: first.latitude < 0 ? 'Southern' : 'Northern',
+    latitude: first.latitude,
+    longitude: first.longitude,
   };
 }
 
 /**
- * Explicitly triggered by the user clicking "Detect with GPS" inside Settings.
+ * Explicitly triggered by the user clicking "Detect with GPS" inside Settings or New Project.
  * Never called automatically on page load.
  */
 export async function detectRegionWithGps(): Promise<{
   countryCode: string;
   countryName?: string;
   label?: string;
+  city?: string;
+  latitude: number;
+  longitude: number;
 }> {
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
-    throw new Error('Location access is not supported in this browser.');
+    throw new Error('Location access is not supported in this browser or desktop window. Search by city name or select manually.');
   }
 
   const position = await new Promise<GeolocationPosition>((resolve, reject) => {
@@ -704,19 +841,19 @@ export async function detectRegionWithGps(): Promise<{
   }).catch((err: GeolocationPositionError | Error) => {
     if ('code' in err) {
       if (err.code === err.PERMISSION_DENIED) {
-        throw new Error('Location permission was denied. You can choose your country manually below.');
+        throw new Error('Location permission was denied (or blocked by this window). Search by city name or choose your country manually.');
       }
       if (err.code === err.TIMEOUT) {
-        throw new Error('Location request timed out. Try again or pick your country manually.');
+        throw new Error('Location request timed out. Try again or search by city name.');
       }
     }
-    throw new Error('Unable to read your device location right now.');
+    throw new Error('Unable to read your device location right now. Try searching by city name.');
   });
 
-  const hint = await fetchServerRegion({
-    latitude: position.coords.latitude,
-    longitude: position.coords.longitude,
-  });
+  const latitude = position.coords.latitude;
+  const longitude = position.coords.longitude;
+
+  const hint = await fetchServerRegion({ latitude, longitude });
 
   if (!hint.countryCode) {
     throw new Error('Could not match those coordinates to a country. Choose your country manually below.');
@@ -728,5 +865,8 @@ export async function detectRegionWithGps(): Promise<{
     countryCode: hint.countryCode,
     countryName,
     label,
+    city: hint.city || undefined,
+    latitude,
+    longitude,
   };
 }
