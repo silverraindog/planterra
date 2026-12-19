@@ -636,6 +636,20 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
 
 export async function getAllProjectsFromSQLite(): Promise<Project[]> {
   const db = await initSQLite();
+  return readProjectsFromDbInstance(db);
+}
+
+export async function inspectProjectsFromBinary(bytes: Uint8Array): Promise<Project[]> {
+  const SQL = await loadSqlJs();
+  const tempDb = new SQL.Database(bytes);
+  try {
+    return readProjectsFromDbInstance(tempDb);
+  } finally {
+    tempDb.close();
+  }
+}
+
+function readProjectsFromDbInstance(db: Database): Project[] {
   const res = db.exec(`SELECT * FROM projects ORDER BY created_at DESC;`);
   if (!res.length || !res[0].values.length) {
     return [];

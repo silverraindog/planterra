@@ -627,6 +627,39 @@ export const ProjectGanttChart: React.FC<ProjectGanttChartProps> = ({
     setConfirmDeleteId(null);
   };
 
+  const getDownstreamIds = (allItems: GanttItem[], rootId: string): Set<string> => {
+    const downstream = new Set<string>();
+    const queue: string[] = [rootId];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (const candidate of allItems) {
+        if (
+          candidate.id !== rootId &&
+          !downstream.has(candidate.id) &&
+          candidate.dependencyIds?.includes(current)
+        ) {
+          downstream.add(candidate.id);
+          queue.push(candidate.id);
+        }
+      }
+    }
+    return downstream;
+  };
+
+  const shiftDownstream = (rootId: string, deltaDays: number) => {
+    if (deltaDays === 0) return;
+    const downstream = getDownstreamIds(items, rootId);
+    const affected = new Set<string>([rootId, ...downstream]);
+    commitItems(
+      items.map((it) => {
+        if (!affected.has(it.id)) return it;
+        const startDate = addDaysIso(it.startDate, deltaDays);
+        const endDate = it.kind === 'milestone' ? startDate : addDaysIso(it.endDate, deltaDays);
+        return { ...it, startDate, endDate };
+      })
+    );
+  };
+
   const handleAddItem = (e: React.FormEvent) => {
     e.preventDefault();
     const title = draftTitle.trim();
@@ -1862,6 +1895,32 @@ export const ProjectGanttChart: React.FC<ProjectGanttChartProps> = ({
                 className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 text-stone-900 dark:text-stone-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               />
             </div>
+
+            {(() => {
+              const downstreamCount = getDownstreamIds(items, selectedItem.id).size;
+              return (
+                <div className="lg:col-span-12 flex items-center justify-between gap-3 flex-wrap pt-2 border-t border-paper-200 dark:border-stone-800">
+                  <span className="text-[11px] text-stone-600 dark:text-stone-400">
+                    {downstreamCount > 0
+                      ? `Shift this item and ${downstreamCount} linked dependent${downstreamCount === 1 ? '' : 's'} together:`
+                      : 'Shift this item schedule (no downstream dependents yet):'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {([-7, -1, 1, 7] as const).map((delta) => (
+                      <button
+                        key={delta}
+                        type="button"
+                        onClick={() => shiftDownstream(selectedItem.id, delta)}
+                        className="px-2.5 py-1 rounded-md text-[11px] font-mono tabular-nums border border-paper-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:border-emerald-400 dark:hover:border-emerald-700 transition-colors"
+                        title={`Shift ${downstreamCount > 0 ? `this item and ${downstreamCount} dependent(s)` : 'this item'} by ${delta > 0 ? `+${delta}` : delta} day${Math.abs(delta) === 1 ? '' : 's'}`}
+                      >
+                        {delta > 0 ? `+${delta}d` : `${delta}d`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

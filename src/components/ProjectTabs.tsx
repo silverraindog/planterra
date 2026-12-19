@@ -17,6 +17,7 @@ import {
   getCurrencyMeta,
   getTaskStatus,
   normalizeBudgetConfig,
+  toLocalIsoDate,
 } from '../types/project';
 import { MaintenanceKanbanBoard } from './MaintenanceKanbanBoard';
 import { ProjectLayoutPlanner } from './ProjectLayoutPlanner';
@@ -453,6 +454,63 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   const handleDeleteExpense = (expenseId: string) => {
     const nextExpenses = (project.expenses || []).filter((e) => e.id !== expenseId);
     onUpdateProject({ ...project, expenses: nextExpenses });
+  };
+
+  const loggedMaterialIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const exp of project.expenses || []) {
+      if (exp.materialId) ids.add(exp.materialId);
+    }
+    return ids;
+  }, [project.expenses]);
+
+  const unloggedPurchasedMaterials = useMemo(
+    () => project.materials.filter((m) => m.purchased && !loggedMaterialIds.has(m.id)),
+    [project.materials, loggedMaterialIds],
+  );
+
+  const handleLogMaterialAsExpense = (mat: MaterialItem) => {
+    if (loggedMaterialIds.has(mat.id)) {
+      onNotify?.(`"${mat.item}" is already logged as an expense.`, 'info');
+      return;
+    }
+    const expense: ExpenseEntry = {
+      id: `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      materialId: mat.id,
+      title: mat.item,
+      category: mat.category || 'Other',
+      amount: Math.max(0, Number(mat.estimatedCost) || 0),
+      currency: budgetConfig.baseCurrency,
+      exchangeRateToBase: 1,
+      date: toLocalIsoDate(new Date()),
+      vendor: mat.supplierOrSource || undefined,
+      notes: mat.quantity ? `Converted from BOM (${mat.quantity})` : 'Converted from BOM',
+    };
+    handleSaveExpense(expense, true);
+    onNotify?.(`Logged "${mat.item}" as an expense and marked purchased.`, 'success', 'Expense Logged');
+  };
+
+  const handleLogAllUnloggedPurchased = () => {
+    if (unloggedPurchasedMaterials.length === 0) return;
+    const nowIso = toLocalIsoDate(new Date());
+    const additions: ExpenseEntry[] = unloggedPurchasedMaterials.map((mat, idx) => ({
+      id: `exp_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+      materialId: mat.id,
+      title: mat.item,
+      category: mat.category || 'Other',
+      amount: Math.max(0, Number(mat.estimatedCost) || 0),
+      currency: budgetConfig.baseCurrency,
+      exchangeRateToBase: 1,
+      date: nowIso,
+      vendor: mat.supplierOrSource || undefined,
+      notes: mat.quantity ? `Batch converted from BOM (${mat.quantity})` : 'Batch converted from BOM',
+    }));
+    onUpdateProject({ ...project, expenses: [...additions, ...(project.expenses || [])] });
+    onNotify?.(
+      `Logged ${additions.length} purchased material${additions.length === 1 ? '' : 's'} into the expense tracker.`,
+      'success',
+      'BOM Expenses Logged',
+    );
   };
 
   const handleUpdateMaterialEstimate = (materialId: string, nextEstimatedCostBase: number) => {
@@ -1545,9 +1603,21 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                   style={{ width: `${percentPurchasedCount}%` }}
                 />
               </div>
-              <div className="flex items-center justify-between text-[11px] text-stone-600 dark:text-stone-400 tabular-nums pt-0.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-stone-600 dark:text-stone-400 tabular-nums pt-0.5">
                 <span>Pending spend: {formatMoney((totalCost - purchasedCost) * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })}</span>
-                <span>Total estimate: {formatMoney(totalCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })}</span>
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span>Total estimate: {formatMoney(totalCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })}</span>
+                  {unloggedPurchasedMaterials.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleLogAllUnloggedPurchased}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+                    >
+                      <DollarSign className="w-3 h-3" />
+                      <span>Log {unloggedPurchasedMaterials.length} Purchased</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -1642,12 +1712,35 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                       </td>
                       <td className="py-3 px-3 text-stone-600 dark:text-stone-400">{mat.supplierOrSource || 'Local Supply'}</td>
                       <td className="py-3 px-3 text-right">
-                        <button
-                          onClick={() => handleDeleteMaterial(mat.id)}
-                          className="text-stone-500 hover:text-rose-700 dark:hover:text-rose-400 p-1"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="inline-flex items-center gap-1.5 justify-end">
+                          {loggedMaterialIds.has(mat.id) ? (
+                            <span
+                              title="Already logged in Budget & Expenses"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>Logged</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleLogMaterialAsExpense(mat)}
+                              title="Convert this material into an actual expense and mark purchased"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-semibold bg-paper-100 hover:bg-emerald-50 dark:bg-stone-800 dark:hover:bg-emerald-950/50 text-stone-700 hover:text-emerald-800 dark:text-stone-300 dark:hover:text-emerald-300 border border-paper-300 dark:border-stone-700 transition-colors"
+                            >
+                              <DollarSign className="w-3 h-3" />
+                              <span>Log Expense</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteMaterial(mat.id)}
+                            aria-label={`Delete ${mat.item}`}
+                            className="text-stone-500 hover:text-rose-700 dark:hover:text-rose-400 p-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}

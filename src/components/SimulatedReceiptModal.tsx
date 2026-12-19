@@ -405,7 +405,11 @@ export const SimulatedReceiptModal: React.FC<SimulatedReceiptModalProps> = ({
           date: receiptData.date,
         }),
       });
-      const data = await res.json();
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('application/json') && !ct.includes('+json')) {
+        throw new Error('Receipt item generation requires the PlanTerra backend server.');
+      }
+      const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
         throw new Error(data?.error || 'Unable to generate receipt items.');
       }

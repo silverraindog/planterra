@@ -1,9 +1,12 @@
 export const DEFAULT_OLLAMA_ENDPOINT = 'http://localhost:11434';
 export const OLLAMA_STORAGE_KEY = 'planterra_ollama_config';
 
+export type AiEngineMode = 'cloud' | 'ollama';
+
 export interface OllamaConfig {
   endpoint: string;
   selectedModel: string;
+  engine?: AiEngineMode;
 }
 
 export interface OllamaModelInfo {
@@ -21,6 +24,7 @@ export interface OllamaQueryResult {
   models: OllamaModelInfo[];
   source: 'ollama' | 'openai';
   usedFallbackHost?: boolean;
+  viaNativeBridge?: boolean;
 }
 
 export interface OllamaGenerateResult {
@@ -131,10 +135,34 @@ function createTimeoutFetch(url: string, init: RequestInit, timeoutMs: number): 
   return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
+type TauriInvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+function getTauriInvoke(): TauriInvokeFn | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    __TAURI_INTERNALS__?: { invoke?: TauriInvokeFn };
+    __TAURI__?: { core?: { invoke?: TauriInvokeFn }; invoke?: TauriInvokeFn };
+  };
+  if (typeof win.__TAURI_INTERNALS__?.invoke === 'function') {
+    return win.__TAURI_INTERNALS__.invoke.bind(win.__TAURI_INTERNALS__);
+  }
+  if (typeof win.__TAURI__?.core?.invoke === 'function') {
+    return win.__TAURI__.core.invoke.bind(win.__TAURI__.core);
+  }
+  if (typeof win.__TAURI__?.invoke === 'function') {
+    return win.__TAURI__.invoke.bind(win.__TAURI__);
+  }
+  return null;
+}
+
+export function isTauriRuntime(): boolean {
+  return getTauriInvoke() !== null;
+}
+
 export function loadOllamaConfig(): OllamaConfig {
   try {
     const raw = localStorage.getItem(OLLAMA_STORAGE_KEY);
-    if (!raw) return { endpoint: '', selectedModel: '' };
+    if (!raw) return { endpoint: '', selectedModel: '', engine: 'cloud' };
     const parsed = JSON.parse(raw) as Partial<OllamaConfig> | null;
     const endpoint = typeof parsed?.endpoint === 'string'
       ? normalizeOllamaEndpoint(parsed.endpoint) || ''
@@ -142,9 +170,10 @@ export function loadOllamaConfig(): OllamaConfig {
     const selectedModel = typeof parsed?.selectedModel === 'string'
       ? parsed.selectedModel.trim().slice(0, 200)
       : '';
-    return { endpoint, selectedModel };
+    const engine: AiEngineMode = parsed?.engine === 'ollama' ? 'ollama' : 'cloud';
+    return { endpoint, selectedModel, engine };
   } catch {
-    return { endpoint: '', selectedModel: '' };
+    return { endpoint: '', selectedModel: '', engine: 'cloud' };
   }
 }
 
@@ -153,9 +182,10 @@ export function saveOllamaConfig(next: OllamaConfig): OllamaConfig {
   const selectedModel = typeof next.selectedModel === 'string'
     ? next.selectedModel.trim().slice(0, 200)
     : '';
-  const clean: OllamaConfig = { endpoint, selectedModel: endpoint ? selectedModel : '' };
+  const engine: AiEngineMode = next.engine === 'ollama' ? 'ollama' : 'cloud';
+  const clean: OllamaConfig = { endpoint, selectedModel: endpoint ? selectedModel : '', engine };
   try {
-    if (clean.endpoint || clean.selectedModel) {
+    if (clean.endpoint || clean.selectedModel || clean.engine === 'ollama') {
       localStorage.setItem(OLLAMA_STORAGE_KEY, JSON.stringify(clean));
     } else {
       localStorage.removeItem(OLLAMA_STORAGE_KEY);
@@ -326,6 +356,31 @@ export async function queryOllamaModels(endpoint: string): Promise<OllamaQueryRe
     throw new Error('Enter a valid http:// or https:// Ollama endpoint (for example: http://localhost:11434).');
   }
 
+  // Prefer the native Rust reqwest bridge inside Tauri desktop builds (bypasses browser CORS/HTTPS rules).
+  const tauriInvoke = getTauriInvoke();
+  if (tauriInvoke) {
+    try {
+      const nativeResult = (await tauriInvoke('ollama_query_models', {
+        endpoint: normalized,
+      })) as Partial<OllamaQueryResult> | null;
+      if (nativeResult && Array.isArray(nativeResult.models)) {
+        return {
+          endpoint: typeof nativeResult.endpoint === 'string' ? nativeResult.endpoint : normalized,
+          models: nativeResult.models,
+          source: nativeResult.source === 'openai' ? 'openai' : 'ollama',
+          usedFallbackHost: Boolean(nativeResult.usedFallbackHost),
+          viaNativeBridge: true,
+        };
+      }
+    } catch (nativeErr: unknown) {
+      const msg = typeof nativeErr === 'string' ? nativeErr : nativeErr instanceof Error ? nativeErr.message : '';
+      // If command isn't registered on an older binary, fall through to browser fetch.
+      if (!/command .* not found|unknown command/i.test(msg)) {
+        throw new Error(msg || buildConnectionErrorMessage(normalized, nativeErr));
+      }
+    }
+  }
+
   try {
     const res = await querySingleEndpoint(normalized);
     return { endpoint: normalized, models: res.models, source: res.source };
@@ -381,6 +436,31 @@ export async function promptOllamaModel(
   const cleanPrompt = prompt.trim();
   if (!cleanPrompt) {
     throw new Error('Enter a prompt to test.');
+  }
+
+  // Prefer the native Rust reqwest bridge inside Tauri desktop builds (bypasses browser CORS/HTTPS rules).
+  const tauriInvoke = getTauriInvoke();
+  if (tauriInvoke) {
+    try {
+      const nativeResult = (await tauriInvoke('ollama_generate', {
+        endpoint: normalized,
+        model: cleanModel,
+        prompt: cleanPrompt,
+        system: system?.trim() || null,
+      })) as Partial<OllamaGenerateResult> | null;
+      if (nativeResult && typeof nativeResult.text === 'string') {
+        return {
+          model: typeof nativeResult.model === 'string' && nativeResult.model ? nativeResult.model : cleanModel,
+          text: nativeResult.text,
+          totalDurationMs: typeof nativeResult.totalDurationMs === 'number' ? nativeResult.totalDurationMs : undefined,
+        };
+      }
+    } catch (nativeErr: unknown) {
+      const msg = typeof nativeErr === 'string' ? nativeErr : nativeErr instanceof Error ? nativeErr.message : '';
+      if (!/command .* not found|unknown command/i.test(msg)) {
+        throw new Error(msg || buildConnectionErrorMessage(normalized, nativeErr));
+      }
+    }
   }
 
   const doPost = (baseUrl: string) =>

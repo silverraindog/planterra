@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Project, addDaysIso, createDefaultBudgetConfig, createDefaultTimeline, normalizeBudgetConfig, toLocalIsoDate } from './types/project';
 import { Header } from './components/Header';
 import { ProjectTabs } from './components/ProjectTabs';
@@ -36,11 +36,20 @@ import {
 } from './services/regionService';
 import { generateProjectWithAI, GenerateProjectParams } from './services/geminiService';
 import { initAuth, googleSignIn, logout } from './services/authService';
-import { uploadSQLiteToGoogleDrive } from './services/googleDriveService';
+import {
+  uploadSQLiteToGoogleDrive,
+  loadAutoBackupEnabled,
+  saveAutoBackupEnabled,
+  loadLastBackupAt,
+  saveLastBackupAt,
+} from './services/googleDriveService';
 import { User } from 'firebase/auth';
-import { Sparkles, Plus, Download, ExternalLink, GitBranch } from 'lucide-react';
+import { Sparkles, Plus, Download, ExternalLink, GitBranch, X } from 'lucide-react';
 import {
   APP_VERSION,
+  GitHubLatestRelease,
+  compareSemver,
+  fetchLatestGitHubRelease,
   getGitHubUrls,
   loadGitHubRepo,
   saveGitHubRepo,
@@ -147,6 +156,11 @@ export default function App() {
   const [ollamaConfig, setOllamaConfig] = useState<OllamaConfig>(() => loadOllamaConfig());
   const [ollamaModels, setOllamaModels] = useState<OllamaModelInfo[]>([]);
   const [footerBadgeFailed, setFooterBadgeFailed] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<GitHubLatestRelease | null>(null);
+  const [dismissedUpdateTag, setDismissedUpdateTag] = useState<string | null>(null);
+  const [autoBackupEnabled, setAutoBackupEnabled] = useState<boolean>(() => loadAutoBackupEnabled());
+  const [lastBackupAt, setLastBackupAt] = useState<string | null>(() => loadLastBackupAt());
+  const autoBackupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Per-project Undo / Redo History Stacks (capped at 40 snapshots each)
   const [historyMap, setHistoryMap] = useState<Record<string, { past: Project[]; future: Project[] }>>({});
@@ -212,6 +226,81 @@ export default function App() {
   const [isSyncingDrive, setIsSyncingDrive] = useState(false);
   const [driveSyncSuccess, setDriveSyncSuccess] = useState<string | null>(null);
 
+  // Check for newer GitHub release when a repository is configured
+  useEffect(() => {
+    if (!githubRepo) {
+      setAvailableUpdate(null);
+      return;
+    }
+    let cancelled = false;
+    fetchLatestGitHubRelease(githubRepo)
+      .then((rel) => {
+        if (cancelled) return;
+        if (compareSemver(rel.tagName, APP_VERSION) > 0) {
+          setAvailableUpdate(rel);
+        } else {
+          setAvailableUpdate(null);
+        }
+      })
+      .catch(() => {
+        // Silent background check — offline or rate-limited environments stay quiet
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [githubRepo]);
+
+  const handleToggleAutoBackup = useCallback((enabled: boolean) => {
+    setAutoBackupEnabled(enabled);
+    saveAutoBackupEnabled(enabled);
+    notify(
+      enabled ? 'Auto-backup to Google Drive enabled.' : 'Auto-backup to Google Drive paused.',
+      'info',
+    );
+  }, [notify]);
+
+  const scheduleAutoBackup = useCallback(() => {
+    if (!autoBackupEnabled || !user) return;
+    if (autoBackupTimerRef.current) clearTimeout(autoBackupTimerRef.current);
+    autoBackupTimerRef.current = setTimeout(() => {
+      setIsSyncingDrive(true);
+      uploadSQLiteToGoogleDrive()
+        .then(() => {
+          const nowIso = new Date().toISOString();
+          saveLastBackupAt(nowIso);
+          setLastBackupAt(nowIso);
+          setDriveSyncSuccess('Auto-synced');
+          setTimeout(() => setDriveSyncSuccess(null), 2500);
+        })
+        .catch(() => {
+          // Avoid noisy error popups during silent background backup
+        })
+        .finally(() => {
+          setIsSyncingDrive(false);
+        });
+    }, 15000);
+  }, [autoBackupEnabled, user]);
+
+  useEffect(() => {
+    return () => {
+      if (autoBackupTimerRef.current) clearTimeout(autoBackupTimerRef.current);
+    };
+  }, []);
+
+  const handleProjectsMerged = useCallback((merged: Project[], importedCount: number) => {
+    setProjects(merged);
+    if (merged.length > 0 && !merged.some((p) => p.id === activeProjectId)) {
+      setActiveProjectId(merged[0].id);
+    }
+    if (importedCount > 0) {
+      notify(
+        `Merged ${importedCount} project${importedCount === 1 ? '' : 's'} from Google Drive.`,
+        'success',
+        'Drive Merge Complete',
+      );
+    }
+  }, [activeProjectId, notify]);
+
   // 1. Initialize Auth
   useEffect(() => {
     const unsubscribe = initAuth(
@@ -257,7 +346,7 @@ export default function App() {
   const handleCreateProject = async (params: GenerateProjectParams) => {
     setIsGenerating(true);
     try {
-      const generated = await generateProjectWithAI(params);
+      const generated = await generateProjectWithAI(params, ollamaConfig);
       await saveProjectToSQLite(generated);
       setProjects(prev => [generated, ...prev]);
       setActiveProjectId(generated.id);
@@ -288,10 +377,11 @@ export default function App() {
     setProjects(prev => prev.map(p => p.id === updated.id ? updated : p));
     try {
       await saveProjectToSQLite(updated);
+      scheduleAutoBackup();
     } catch (err) {
       console.error('Failed to update project in SQLite:', err);
     }
-  }, [projects]);
+  }, [projects, scheduleAutoBackup]);
 
   const activeHistory = activeProject ? historyMap[activeProject.id] : undefined;
   const canUndo = Boolean(activeHistory && activeHistory.past.length > 0);
@@ -597,6 +687,51 @@ export default function App() {
         onOpenSettingsModal={() => openSettingsTo('region')}
       />
 
+      {availableUpdate && dismissedUpdateTag !== availableUpdate.tagName && (
+        <div
+          role="status"
+          className="bg-emerald-50 dark:bg-emerald-950/70 border-b border-emerald-200 dark:border-emerald-800/80 px-4 py-2"
+        >
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-3 flex-wrap text-xs">
+            <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 min-w-0">
+              <GitBranch className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span className="font-semibold">
+                Update available: {availableUpdate.tagName}
+              </span>
+              <span className="text-emerald-800/80 dark:text-emerald-300/80">
+                (you are on v{APP_VERSION})
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => openSettingsTo('github')}
+                className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] transition-colors"
+              >
+                View Downloads
+              </button>
+              <a
+                href={availableUpdate.htmlUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-[11px] font-medium transition-colors"
+              >
+                <span>Release Notes</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+              <button
+                type="button"
+                aria-label="Dismiss update banner"
+                onClick={() => setDismissedUpdateTag(availableUpdate.tagName)}
+                className="p-1 text-emerald-700 dark:text-emerald-400 hover:text-emerald-950 dark:hover:text-emerald-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Main Content Area */}
       <main className="flex-1">
         {activeProject ? (
@@ -760,6 +895,12 @@ export default function App() {
         onSubmit={handleCreateProject}
         onCreateFromTemplate={handleCreateFromTemplate}
         isGenerating={isGenerating}
+        ollamaConfig={ollamaConfig}
+        onUpdateOllamaConfig={handleUpdateOllamaConfig}
+        onOpenOllamaSettings={() => {
+          setIsNewProjectOpen(false);
+          openSettingsTo('ollama');
+        }}
       />
 
       <GoogleDriveModal
@@ -767,10 +908,16 @@ export default function App() {
         onClose={() => setIsDriveModalOpen(false)}
         user={user}
         activeProject={activeProject}
+        localProjects={projects}
         resolvedRegion={resolvedRegion}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
         isLoggingIn={isLoggingIn}
+        autoBackupEnabled={autoBackupEnabled}
+        onToggleAutoBackup={handleToggleAutoBackup}
+        lastBackupAt={lastBackupAt}
+        onBackupCompleted={(iso) => setLastBackupAt(iso)}
+        onProjectsMerged={handleProjectsMerged}
       />
 
       <MCPModal
@@ -851,6 +998,12 @@ export default function App() {
           onClose={() => setIsRefineModalOpen(false)}
           project={activeProject}
           onApplyRefinement={handleApplyRefinement}
+          ollamaConfig={ollamaConfig}
+          onUpdateOllamaConfig={handleUpdateOllamaConfig}
+          onOpenOllamaSettings={() => {
+            setIsRefineModalOpen(false);
+            openSettingsTo('ollama');
+          }}
         />
       )}
 

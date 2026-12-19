@@ -17,6 +17,7 @@ rusqlite = { version = "0.31.0", features = ["bundled"] }
 tokio = { version = "1.38", features = ["full"] }
 dirs = "5.0"
 anyhow = "1.0"
+reqwest = { version = "0.12", features = ["json"] }
 
 # Rig.rs - The modular Rust library for building LLM applications & agents (https://rig.rs/)
 rig-core = { version = "0.47", features = ["reqwest"] }

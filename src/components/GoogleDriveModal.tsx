@@ -19,8 +19,15 @@ import {
   uploadSQLiteToGoogleDrive,
   uploadProjectReportToDrive,
   downloadSQLiteFromDrive,
+  inspectDriveSQLiteBackup,
+  computeBackupDiff,
+  applyBackupMerge,
+  saveLastBackupAt,
+  BackupDiffEntry,
+  BackupMergeChoice,
   DriveFileItem
 } from '../services/googleDriveService';
+import { saveProjectToSQLite } from '../services/sqliteService';
 import { Project, normalizeBudgetConfig } from '../types/project';
 import { getCachedExchangeRates, resolveConversionRate } from '../services/currencyService';
 import { ResolvedRegion } from '../services/regionService';
@@ -30,10 +37,16 @@ interface GoogleDriveModalProps {
   onClose: () => void;
   user: User | null;
   activeProject: Project | null;
+  localProjects?: Project[];
   resolvedRegion?: ResolvedRegion;
   onSignIn: () => void;
   onSignOut: () => void;
   isLoggingIn: boolean;
+  autoBackupEnabled?: boolean;
+  onToggleAutoBackup?: (enabled: boolean) => void;
+  lastBackupAt?: string | null;
+  onBackupCompleted?: (iso: string) => void;
+  onProjectsMerged?: (merged: Project[], importedCount: number) => void;
 }
 
 export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
@@ -41,14 +54,26 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
   onClose,
   user,
   activeProject,
+  localProjects = [],
   resolvedRegion,
   onSignIn,
   onSignOut,
   isLoggingIn,
+  autoBackupEnabled = false,
+  onToggleAutoBackup,
+  lastBackupAt = null,
+  onBackupCompleted,
+  onProjectsMerged,
 }) => {
   const [files, setFiles] = useState<DriveFileItem[]>([]);
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [isInspecting, setIsInspecting] = useState(false);
+  const [mergePreview, setMergePreview] = useState<{
+    file: DriveFileItem;
+    entries: BackupDiffEntry[];
+    choices: Record<string, BackupMergeChoice>;
+  } | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -94,6 +119,9 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
         setErrorMessage(null);
         try {
           const uploaded = await uploadSQLiteToGoogleDrive();
+          const nowIso = new Date().toISOString();
+          saveLastBackupAt(nowIso);
+          onBackupCompleted?.(nowIso);
           setStatusMessage(`Successfully backed up database to Google Drive (${uploaded.name}).`);
           await fetchFiles();
         } catch (err: any) {
@@ -164,6 +192,51 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
         }
       }
     });
+  };
+
+  const handleCompareBackup = async (file: DriveFileItem) => {
+    setIsInspecting(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const remoteProjects = await inspectDriveSQLiteBackup(file.id);
+      const entries = computeBackupDiff(localProjects, remoteProjects);
+      const choices: Record<string, BackupMergeChoice> = {};
+      for (const entry of entries) {
+        choices[entry.projectId] = entry.defaultChoice;
+      }
+      setMergePreview({ file, entries, choices });
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Unable to inspect backup file from Google Drive.');
+    } finally {
+      setIsInspecting(false);
+    }
+  };
+
+  const handleApplyMerge = async () => {
+    if (!mergePreview) return;
+    setIsUploading(true);
+    setErrorMessage(null);
+    try {
+      const { toSave, mergedAll, importedCount } = applyBackupMerge(
+        mergePreview.entries,
+        mergePreview.choices,
+      );
+      for (const proj of toSave) {
+        await saveProjectToSQLite(proj);
+      }
+      setMergePreview(null);
+      setStatusMessage(
+        importedCount > 0
+          ? `Merged ${importedCount} project${importedCount === 1 ? '' : 's'} from Google Drive into your local workspace.`
+          : 'No remote changes were selected to merge.',
+      );
+      onProjectsMerged?.(mergedAll, importedCount);
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Failed to apply merge from Google Drive.');
+    } finally {
+      setIsUploading(false);
+    }
   };
 
   return (
@@ -306,6 +379,127 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
             </div>
           )}
 
+          {/* Auto-backup toggle */}
+          {user && onToggleAutoBackup && (
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-paper-100/80 dark:bg-stone-850/60 border border-paper-300 dark:border-stone-750">
+              <div className="min-w-0">
+                <span className="block text-xs font-semibold text-stone-900 dark:text-stone-100">
+                  Auto-backup to Google Drive
+                </span>
+                <span className="block text-[10px] text-stone-600 dark:text-stone-400">
+                  {lastBackupAt
+                    ? `Last synced: ${new Date(lastBackupAt).toLocaleString()}`
+                    : 'Automatically saves a backup after project edits while signed in.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoBackupEnabled}
+                onClick={() => onToggleAutoBackup(!autoBackupEnabled)}
+                className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors ${
+                  autoBackupEnabled ? 'bg-emerald-600' : 'bg-stone-300 dark:bg-stone-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                    autoBackupEnabled ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
+
+          {/* Conflict Merge Preview */}
+          {mergePreview && (
+            <div className="rounded-xl border border-sky-300 dark:border-sky-800 bg-sky-50/60 dark:bg-sky-950/30 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <h4 className="text-xs font-bold text-stone-900 dark:text-stone-100">
+                    Compare &amp; Merge: {mergePreview.file.name}
+                  </h4>
+                  <p className="text-[10px] text-stone-600 dark:text-stone-400">
+                    Choose which version to keep for each project before updating your local workspace.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMergePreview(null)}
+                  className="text-[11px] text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200"
+                >
+                  Close preview
+                </button>
+              </div>
+              <div className="max-h-56 overflow-y-auto divide-y divide-paper-200 dark:divide-stone-800 rounded-lg border border-paper-300 dark:border-stone-800 bg-white dark:bg-stone-900">
+                {mergePreview.entries.map((entry) => {
+                  const choice = mergePreview.choices[entry.projectId] || entry.defaultChoice;
+                  const badge =
+                    entry.status === 'remote_newer'
+                      ? { label: 'Newer on Drive', cls: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300' }
+                      : entry.status === 'local_newer'
+                        ? { label: 'Newer Locally', cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' }
+                        : entry.status === 'remote_only'
+                          ? { label: 'Drive Only', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' }
+                          : entry.status === 'local_only'
+                            ? { label: 'Local Only', cls: 'bg-stone-100 text-stone-700 dark:bg-stone-800 dark:text-stone-300' }
+                            : { label: 'Unchanged', cls: 'bg-paper-100 text-stone-500 dark:bg-stone-800 dark:text-stone-400' };
+                  return (
+                    <div key={entry.projectId} className="p-2.5 flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold text-stone-900 dark:text-stone-100 truncate">{entry.name}</span>
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${badge.cls}`}>{badge.label}</span>
+                        </div>
+                        <div className="text-[10px] text-stone-500 dark:text-stone-400 mt-0.5 flex items-center gap-2 flex-wrap">
+                          {entry.localSummary && <span>Local: {entry.localSummary}</span>}
+                          {entry.remoteSummary && <span>Drive: {entry.remoteSummary}</span>}
+                        </div>
+                      </div>
+                      {entry.status !== 'unchanged' && (
+                        <select
+                          aria-label={`Merge action for ${entry.name}`}
+                          value={choice}
+                          onChange={(e) =>
+                            setMergePreview((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    choices: { ...prev.choices, [entry.projectId]: e.target.value as BackupMergeChoice },
+                                  }
+                                : null,
+                            )
+                          }
+                          className="px-2 py-1 rounded border border-paper-300 dark:border-stone-700 bg-paper-50 dark:bg-stone-950 text-[10px] text-stone-800 dark:text-stone-200"
+                        >
+                          {entry.local && <option value="keep_local">Keep Local</option>}
+                          {entry.remote && <option value="use_remote">Use Drive</option>}
+                          {entry.local && entry.remote && <option value="keep_both">Keep Both</option>}
+                        </select>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMergePreview(null)}
+                  className="px-3 py-1.5 text-[11px] text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleApplyMerge()}
+                  disabled={isUploading}
+                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold transition-colors disabled:opacity-50"
+                >
+                  Apply Selected Merge
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Existing Files in Google Drive */}
           {user && (
             <div className="space-y-3 pt-2">
@@ -351,14 +545,24 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
 
                         <div className="flex items-center gap-2 shrink-0">
                           {isSqlite && (
-                            <button
-                              type="button"
-                              onClick={() => handleTriggerRestore(file)}
-                              disabled={isUploading}
-                              className="px-2.5 py-1 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 rounded-lg text-[11px] font-medium hover:bg-amber-100 dark:hover:bg-amber-900 transition-colors"
-                            >
-                              Restore
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleCompareBackup(file)}
+                                disabled={isUploading || isInspecting}
+                                className="px-2.5 py-1 bg-sky-50 dark:bg-sky-950 text-sky-800 dark:text-sky-300 border border-sky-300 dark:border-sky-800 rounded-lg text-[11px] font-medium hover:bg-sky-100 dark:hover:bg-sky-900 transition-colors disabled:opacity-50"
+                              >
+                                {isInspecting ? 'Reading…' : 'Compare'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleTriggerRestore(file)}
+                                disabled={isUploading || isInspecting}
+                                className="px-2.5 py-1 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 rounded-lg text-[11px] font-medium hover:bg-amber-100 dark:hover:bg-amber-900 transition-colors disabled:opacity-50"
+                              >
+                                Restore
+                              </button>
+                            </>
                           )}
                           {file.webViewLink && (
                             <a

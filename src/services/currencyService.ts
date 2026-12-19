@@ -35,10 +35,41 @@ export async function fetchExchangeRates(
 ): Promise<ExchangeRateSnapshot> {
   const params = new URLSearchParams({ base });
   if (options?.force) params.set('force', '1');
-  const res = await fetch(`/api/currency/rates?${params.toString()}`);
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data || !data.rates) {
-    throw new Error(data?.error || `Exchange rate lookup failed (HTTP ${res.status}).`);
+  let data: Record<string, any> | null = null;
+
+  try {
+    const res = await fetch(`/api/currency/rates?${params.toString()}`);
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('application/json') || ct.includes('+json')) {
+      const parsed = await res.json().catch(() => null);
+      if (res.ok && parsed && parsed.rates) {
+        data = parsed;
+      } else if (!res.ok) {
+        throw new Error(parsed?.error || `Exchange rate lookup failed (HTTP ${res.status}).`);
+      }
+    }
+  } catch (err: unknown) {
+    if (!(err instanceof TypeError)) {
+      throw err;
+    }
+  }
+
+  if (!data) {
+    const directRes = await fetch(`https://api.frankfurter.dev/v1/latest?base=${encodeURIComponent(base)}`);
+    const directData = await directRes.json().catch(() => null);
+    if (!directRes.ok || !directData || !directData.rates) {
+      throw new Error(`Exchange rate lookup failed (HTTP ${directRes.status}).`);
+    }
+    data = {
+      ...directData,
+      source: 'Frankfurter (ECB Direct)',
+      fetchedAt: new Date().toISOString(),
+      cached: false,
+    };
+  }
+
+  if (!data || !data.rates) {
+    throw new Error('Exchange rate response was empty.');
   }
 
   const sanitizedRates: Record<string, number> = { [base]: 1 };

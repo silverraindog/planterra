@@ -203,4 +203,44 @@ impl Database {
         conn.execute("DELETE FROM projects WHERE id = ?1", params![id])?;
         Ok(())
     }
+
+    pub fn table_counts(&self) -> Result<DatabaseStats> {
+        let conn = self.get_connection()?;
+        let count = |table: &str| -> i64 {
+            let sql = match table {
+                "projects" => "SELECT COUNT(*) FROM projects",
+                "plants" => "SELECT COUNT(*) FROM plants",
+                "materials" => "SELECT COUNT(*) FROM materials",
+                "maintenance_tasks" => "SELECT COUNT(*) FROM maintenance_tasks",
+                "citations" => "SELECT COUNT(*) FROM citations",
+                "expenses" => "SELECT COUNT(*) FROM expenses",
+                _ => return 0,
+            };
+            conn.query_row(sql, [], |row| row.get(0)).unwrap_or(0)
+        };
+        let file_bytes = std::fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
+        Ok(DatabaseStats {
+            db_path: self.db_path.display().to_string(),
+            file_bytes,
+            projects: count("projects"),
+            components: count("plants"),
+            materials: count("materials"),
+            maintenance_tasks: count("maintenance_tasks"),
+            citations: count("citations"),
+            expenses: count("expenses"),
+        })
+    }
 }
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DatabaseStats {
+    pub db_path: String,
+    pub file_bytes: u64,
+    pub projects: i64,
+    pub components: i64,
+    pub materials: i64,
+    pub maintenance_tasks: i64,
+    pub citations: i64,
+    pub expenses: i64,
+}
+

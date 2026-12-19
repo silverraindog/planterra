@@ -688,14 +688,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             className="pt-5 border-t border-paper-200 dark:border-stone-800 space-y-3.5"
             aria-labelledby="settings-ollama-heading"
           >
-            <div>
-              <h3 id="settings-ollama-heading" className="text-sm font-semibold text-stone-900 dark:text-stone-100 flex items-center gap-1.5">
-                <Server className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                <span>Local AI (Ollama)</span>
-              </h3>
-              <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5">
-                Point directly to your local Ollama server to list installed models and pick a default for local testing.
-              </p>
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div>
+                <h3 id="settings-ollama-heading" className="text-sm font-semibold text-stone-900 dark:text-stone-100 flex items-center gap-1.5">
+                  <Server className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  <span>Local AI (Ollama)</span>
+                </h3>
+                <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5">
+                  Choose between Cloud AI and your local Ollama server (desktop builds connect natively with no CORS issues).
+                </p>
+              </div>
+              <div className="inline-flex rounded-lg p-0.5 bg-paper-200/80 dark:bg-stone-950 border border-paper-300 dark:border-stone-700 shrink-0" role="radiogroup" aria-label="Default AI engine">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={(ollamaConfig.engine || 'cloud') === 'cloud'}
+                  onClick={() => onUpdateOllamaConfig({ ...ollamaConfig, engine: 'cloud' })}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                    (ollamaConfig.engine || 'cloud') === 'cloud'
+                      ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-xs'
+                      : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                  }`}
+                >
+                  Cloud AI
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={ollamaConfig.engine === 'ollama'}
+                  onClick={() => onUpdateOllamaConfig({ ...ollamaConfig, engine: 'ollama' })}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                    ollamaConfig.engine === 'ollama'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                  }`}
+                >
+                  Local Ollama
+                </button>
+              </div>
             </div>
 
             <form onSubmit={handleSaveOllamaEndpoint} className="flex items-center gap-2">

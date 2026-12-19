@@ -41,6 +41,11 @@ import {
   generateGitHubReleaseNotes,
   downloadReleaseNotesMarkdown,
 } from '../services/reportExportService';
+import {
+  generateFieldPacketHtml,
+  downloadFieldPacketHtml,
+  printFieldPacket,
+} from '../services/fieldPacketService';
 import { bumpSemverTag, getGitHubUrls } from '../services/githubService';
 import {
   formatMoney,
@@ -59,7 +64,7 @@ interface ExportReportModalProps {
   onOpenGitHubSettings?: () => void;
 }
 
-type ExportFormat = 'pdf' | 'markdown' | 'release-notes' | 'calendar-ics';
+type ExportFormat = 'pdf' | 'field-packet' | 'markdown' | 'release-notes' | 'calendar-ics';
 
 export const ExportReportModal: React.FC<ExportReportModalProps> = ({
   isOpen,
@@ -140,7 +145,18 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
 
   const isReleaseNotes = format === 'release-notes';
   const isCalendarIcs = format === 'calendar-ics';
-  const activeMarkdown = isReleaseNotes ? releaseNotesMarkdown : isCalendarIcs ? calendarPreview.icsContent : reportMarkdown;
+  const isFieldPacket = format === 'field-packet';
+  const fieldPacketHtml = useMemo(
+    () => (isFieldPacket ? generateFieldPacketHtml(project, currencyCtx) : ''),
+    [isFieldPacket, project, currencyCtx],
+  );
+  const activeMarkdown = isReleaseNotes
+    ? releaseNotesMarkdown
+    : isCalendarIcs
+      ? calendarPreview.icsContent
+      : isFieldPacket
+        ? fieldPacketHtml
+        : reportMarkdown;
   const ghUrls = getGitHubUrls(githubRepo);
 
   const handleCopyMarkdown = () => {
@@ -155,6 +171,8 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
     try {
       if (format === 'pdf') {
         await downloadPdfReport(project, options, currencyCtx);
+      } else if (format === 'field-packet') {
+        downloadFieldPacketHtml(project, currencyCtx);
       } else if (format === 'release-notes') {
         downloadReleaseNotesMarkdown(project, rnOptions, releaseChanges, githubRepo);
       } else if (format === 'calendar-ics') {
@@ -170,6 +188,10 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
   };
 
   const handlePrint = () => {
+    if (format === 'field-packet') {
+      printFieldPacket(project, currencyCtx);
+      return;
+    }
     window.print();
   };
 
@@ -213,21 +235,25 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
   const formatBadgeLabel =
     format === 'pdf'
       ? 'PDF Ready'
-      : format === 'release-notes'
-        ? `${rnOptions.versionTag || 'v0.1.0'} Notes`
-        : format === 'calendar-ics'
-          ? `${calendarPreview.eventCount} Events`
-          : 'MARKDOWN Ready';
+      : format === 'field-packet'
+        ? 'Print Ready'
+        : format === 'release-notes'
+          ? `${rnOptions.versionTag || 'v0.1.0'} Notes`
+          : format === 'calendar-ics'
+            ? `${calendarPreview.eventCount} Events`
+            : 'MARKDOWN Ready';
 
   const downloadButtonLabel = isExporting
     ? 'Generating...'
     : format === 'pdf'
       ? 'Download PDF Report'
-      : format === 'release-notes'
-        ? 'Download Release Notes (.md)'
-        : format === 'calendar-ics'
-          ? 'Download Calendar (.ics)'
-          : 'Download Markdown Report';
+      : format === 'field-packet'
+        ? 'Download Field Packet (.html)'
+        : format === 'release-notes'
+          ? 'Download Release Notes (.md)'
+          : format === 'calendar-ics'
+            ? 'Download Calendar (.ics)'
+            : 'Download Markdown Report';
 
   const changeCount =
     releaseChanges.added.length +
@@ -298,6 +324,18 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                 >
                   <FileText className="w-3.5 h-3.5 shrink-0" />
                   <span>PDF Document</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormat('field-packet')}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
+                    format === 'field-packet'
+                      ? 'bg-teal-50 dark:bg-teal-950/80 text-teal-800 dark:text-teal-300 border border-teal-300 dark:border-teal-800 shadow-xs'
+                      : 'bg-white dark:bg-stone-800 text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200 border border-paper-300 dark:border-stone-750'
+                  }`}
+                >
+                  <Printer className="w-3.5 h-3.5 shrink-0" />
+                  <span>Field Packet (Print)</span>
                 </button>
                 <button
                   type="button"
@@ -677,6 +715,15 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                 <pre className="font-mono text-xs text-stone-800 dark:text-stone-300 whitespace-pre-wrap leading-relaxed">
                   {activeMarkdown}
                 </pre>
+              ) : isFieldPacket ? (
+                <div className="rounded-xl overflow-hidden border border-paper-300 dark:border-stone-700 bg-white">
+                  <iframe
+                    title="Printable Field Packet Preview"
+                    srcDoc={fieldPacketHtml}
+                    sandbox=""
+                    className="w-full h-[520px] border-0 bg-white"
+                  />
+                </div>
               ) : isReleaseNotes ? (
                 <div className="space-y-4 text-xs text-stone-700 dark:text-stone-300">
                   <div className="p-4 bg-paper-100/80 dark:bg-stone-900 border border-paper-300 dark:border-stone-800 rounded-xl flex items-start justify-between gap-3">

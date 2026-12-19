@@ -7,6 +7,7 @@ import {
   ProjectRisk,
 } from '../types/project';
 import { refineProjectWithAI, ProjectRefinementResult } from '../services/geminiService';
+import { OllamaConfig } from '../services/ollamaService';
 import {
   X,
   Sparkles,
@@ -33,6 +34,9 @@ interface AIRefineModalProps {
     newTasks: MaintenanceTask[];
     newRisks: ProjectRisk[];
   }) => void;
+  ollamaConfig?: OllamaConfig;
+  onUpdateOllamaConfig?: (next: OllamaConfig) => void;
+  onOpenOllamaSettings?: () => void;
 }
 
 const REFINE_PRESETS = [
@@ -48,6 +52,9 @@ export const AIRefineModal: React.FC<AIRefineModalProps> = ({
   onClose,
   project,
   onApplyRefinement,
+  ollamaConfig,
+  onUpdateOllamaConfig,
+  onOpenOllamaSettings,
 }) => {
   const [selectedPreset, setSelectedPreset] = useState('balanced');
   const [prompt, setPrompt] = useState(REFINE_PRESETS[0].prompt);
@@ -89,11 +96,14 @@ export const AIRefineModal: React.FC<AIRefineModalProps> = ({
     setError(null);
     setResult(null);
     try {
-      const data = await refineProjectWithAI({
-        project,
-        focus: selectedPreset,
-        instruction: prompt.trim(),
-      });
+      const data = await refineProjectWithAI(
+        {
+          project,
+          focus: selectedPreset,
+          instruction: prompt.trim(),
+        },
+        ollamaConfig,
+      );
       setResult(data);
       setPickGuide(initChecks(data.constructionGuide.length));
       setPickTips(initChecks(data.tipsAndPitfalls.length));
@@ -186,6 +196,54 @@ export const AIRefineModal: React.FC<AIRefineModalProps> = ({
         {/* Body */}
         <div className="p-5 space-y-4 overflow-y-auto flex-1 text-xs">
           <form onSubmit={handleRunRefine} className="space-y-3">
+            {ollamaConfig && onUpdateOllamaConfig && (
+              <div className="flex items-center justify-between gap-2 flex-wrap px-3 py-2 rounded-xl bg-paper-100/80 dark:bg-stone-850/60 border border-paper-300 dark:border-stone-750">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <span className="text-[11px] font-semibold text-stone-800 dark:text-stone-200">AI Engine</span>
+                  {ollamaConfig.engine === 'ollama' && (
+                    <span className="text-[10px] font-mono text-stone-500 dark:text-stone-400 truncate max-w-[180px]">
+                      {ollamaConfig.selectedModel || 'No model set'}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="inline-flex rounded-lg p-0.5 bg-paper-200/80 dark:bg-stone-950 border border-paper-300 dark:border-stone-700">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateOllamaConfig({ ...ollamaConfig, engine: 'cloud' })}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                        (ollamaConfig.engine || 'cloud') === 'cloud'
+                          ? 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 shadow-xs'
+                          : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                      }`}
+                    >
+                      Cloud AI
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateOllamaConfig({ ...ollamaConfig, engine: 'ollama' })}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                        ollamaConfig.engine === 'ollama'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                      }`}
+                    >
+                      Local Ollama
+                    </button>
+                  </div>
+                  {ollamaConfig.engine === 'ollama' && !ollamaConfig.selectedModel && onOpenOllamaSettings && (
+                    <button
+                      type="button"
+                      onClick={onOpenOllamaSettings}
+                      className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap"
+                    >
+                      Configure
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             <div className="flex flex-wrap gap-1.5">
               {REFINE_PRESETS.map((preset) => (
                 <button
