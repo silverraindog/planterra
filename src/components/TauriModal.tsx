@@ -64,7 +64,7 @@ jobs:
           - label: 'Linux x64'
             platform: 'ubuntu-24.04'   # .deb, .rpm, .AppImage
           - label: 'macOS Universal'
-            platform: 'macos-latest'   # .dmg and .app.tar.gz
+            platform: 'macos-latest'   # planterra-$version.dmg & .app.tar.gz
     runs-on: \${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4

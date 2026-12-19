@@ -492,9 +492,9 @@ export function generateGitHubReleaseNotes(
 
   if (rnOptions.includeDownloads) {
     md += `### Downloads & Packages\n\n`;
-    md += `- **Windows (x64)**: \`.msi\` and \`-setup.exe\` installers\n`;
-    md += `- **macOS (Universal)**: \`.dmg\` disk image and \`PlanTerra_${cleanVer}_universal.app.tar.gz\`\n`;
-    md += `- **Linux (x64)**: \`.AppImage\`, \`.deb\`, and \`.rpm\` packages\n`;
+    md += `- **macOS (Universal)**: \`planterra-${cleanVer}.dmg\` disk image and \`planterra-${cleanVer}-universal.app.tar.gz\` archive\n`;
+    md += `- **Windows (x64)**: \`planterra-${cleanVer}-setup.exe\` and \`planterra-${cleanVer}-x64.msi\` installers\n`;
+    md += `- **Linux (x64)**: \`planterra-${cleanVer}.AppImage\`, \`planterra_${cleanVer}_amd64.deb\`, and \`planterra-${cleanVer}-1.x86_64.rpm\` packages\n`;
     md += `- **Web / Server Archive**: \`planterra-web-${tag}.tar.gz\`\n`;
     md += `- **Checksums**: \`SHA256SUMS.txt\`\n\n`;
     if (gh) {

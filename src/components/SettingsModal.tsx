@@ -975,7 +975,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 ) : (
                   <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                    Deliverables: Windows (<code className="font-mono">.msi</code>, <code className="font-mono">-setup.exe</code>), macOS Universal (<code className="font-mono">.dmg</code>, <code className="font-mono">.app.tar.gz</code>), Linux (<code className="font-mono">.AppImage</code>, <code className="font-mono">.deb</code>, <code className="font-mono">.rpm</code>), Web (<code className="font-mono">.tar.gz</code>), and <code className="font-mono">SHA256SUMS.txt</code>.
+                    Deliverables: macOS (<code className="font-mono">planterra-{APP_VERSION}.dmg</code>, <code className="font-mono">.app.tar.gz</code>), Windows (<code className="font-mono">planterra-{APP_VERSION}-setup.exe</code>, <code className="font-mono">.msi</code>), Linux (<code className="font-mono">.AppImage</code>, <code className="font-mono">.deb</code>, <code className="font-mono">.rpm</code>), Web (<code className="font-mono">.tar.gz</code>), and <code className="font-mono">SHA256SUMS.txt</code>.
                   </p>
                 )}
               </div>

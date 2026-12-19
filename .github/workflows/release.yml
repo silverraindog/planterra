@@ -291,6 +291,7 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.clean_version }}
           TARGET_TRIPLE: ${{ matrix.target_triple }}
+          OS_KEY: ${{ matrix.os_key }}
         run: |
           node <<'EOF'
           const fs = require('fs');
@@ -346,7 +347,55 @@ jobs:
             console.log(`  - ${p}`);
           }
 
-          const archLabel = targetTriple === 'universal-apple-darwin' ? 'universal' : (targetTriple || 'desktop');
+          function getStandardizedName(srcPath) {
+            const raw = path.basename(srcPath);
+            const lower = raw.toLowerCase();
+
+            // 1. macOS Disk Image (.dmg) -> planterra-${version}.dmg
+            if (lower.endsWith('.dmg')) {
+              return `planterra-${version}.dmg`;
+            }
+
+            // 2. macOS Application Archive (.app.tar.gz) -> planterra-${version}-universal.app.tar.gz
+            if (lower.endsWith('.app.tar.gz') || lower.endsWith('.app')) {
+              return `planterra-${version}-universal.app.tar.gz`;
+            }
+
+            // 3. Windows Setup (.exe) -> planterra-${version}-setup.exe
+            if (lower.endsWith('.exe')) {
+              return `planterra-${version}-setup.exe`;
+            }
+
+            // 4. Windows MSI (.msi) -> planterra-${version}-x64.msi
+            if (lower.endsWith('.msi')) {
+              return `planterra-${version}-x64.msi`;
+            }
+
+            // 5. Linux AppImage (.AppImage) -> planterra-${version}.AppImage
+            if (lower.endsWith('.appimage')) {
+              return `planterra-${version}.AppImage`;
+            }
+
+            // 6. Linux DEB (.deb) -> planterra_${version}_amd64.deb
+            if (lower.endsWith('.deb')) {
+              return raw.includes(version) ? raw : `planterra_${version}_amd64.deb`;
+            }
+
+            // 7. Linux RPM (.rpm) -> planterra-${version}-1.x86_64.rpm
+            if (lower.endsWith('.rpm')) {
+              return raw.includes(version) ? raw : `planterra-${version}-1.x86_64.rpm`;
+            }
+
+            // Fallback: ensure version is in filename
+            if (!raw.includes(version)) {
+              const ext = path.extname(raw);
+              const stem = path.basename(raw, ext);
+              return `${stem.toLowerCase()}-${version}${ext}`;
+            }
+
+            return raw;
+          }
+
           let count = 0;
           const copiedNames = new Set();
 
@@ -357,7 +406,7 @@ jobs:
               if (fs.existsSync(existingArchive) && fs.statSync(existingArchive).isFile()) {
                 src = existingArchive;
               } else if (fs.existsSync(src) && fs.statSync(src).isDirectory()) {
-                const archiveName = `PlanTerra_${version}_${archLabel}.app.tar.gz`;
+                const archiveName = `planterra-${version}-universal.app.tar.gz`;
                 const archivePath = path.join(outDir, archiveName);
                 try {
                   execFileSync('tar', ['-czf', archivePath, '-C', path.dirname(src), path.basename(src)], { stdio: 'inherit' });
@@ -376,10 +425,7 @@ jobs:
 
             if (!fs.existsSync(src) || !fs.statSync(src).isFile()) continue;
 
-            let name = path.basename(src);
-            if (name === 'PlanTerra.app.tar.gz') {
-              name = `PlanTerra_${version}_${archLabel}.app.tar.gz`;
-            }
+            const name = getStandardizedName(src);
             if (copiedNames.has(name)) continue;
 
             const dest = path.join(outDir, name);
@@ -566,6 +612,42 @@ jobs:
             cp -vf "$file" "release-assets/$base"
           done < <(find downloaded-artifacts -type f -print0)
 
+          # Safeguard: ensure all release assets consistently include the version number
+          node <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
+
+          const dir = path.resolve('release-assets');
+          const version = (process.env.VERSION_TAG || '').replace(/^v/, '');
+          if (fs.existsSync(dir) && version) {
+            for (const file of fs.readdirSync(dir)) {
+              const oldPath = path.join(dir, file);
+              if (!fs.statSync(oldPath).isFile() || file === 'SHA256SUMS.txt') continue;
+
+              const lower = file.toLowerCase();
+              let newName = file;
+
+              if (lower.endsWith('.dmg') && (!file.includes(version) || file === 'PlanTerra.dmg')) {
+                newName = `planterra-${version}.dmg`;
+              } else if (lower.endsWith('.app.tar.gz') && (!file.includes(version) || file.startsWith('PlanTerra'))) {
+                newName = `planterra-${version}-universal.app.tar.gz`;
+              } else if (lower.endsWith('.exe') && (!file.includes(version) || file.startsWith('PlanTerra'))) {
+                newName = `planterra-${version}-setup.exe`;
+              } else if (lower.endsWith('.msi') && (!file.includes(version) || file.startsWith('PlanTerra'))) {
+                newName = `planterra-${version}-x64.msi`;
+              } else if (lower.endsWith('.appimage') && (!file.includes(version) || file.startsWith('PlanTerra'))) {
+                newName = `planterra-${version}.AppImage`;
+              }
+
+              if (newName !== file) {
+                const newPath = path.join(dir, newName);
+                fs.renameSync(oldPath, newPath);
+                console.log(`Normalized release asset: ${file} -> ${newName}`);
+              }
+            }
+          }
+          EOF
+
           if [ -z "$(ls -A release-assets)" ]; then
             echo "::error::No release assets were uploaded by any build job."
             exit 1
@@ -586,6 +668,7 @@ jobs:
           const repo = process.env.REPOSITORY || '';
           const repoName = (repo.split('/')[1] || '').toLowerCase();
           const tag = process.env.VERSION_TAG || '';
+          const cleanVersion = tag.replace(/^v/, '');
           const imageName = process.env.IMAGE_NAME || '';
           const imageTag = process.env.IMAGE_TAG || '';
           const isDraft = process.env.IS_DRAFT === 'true';
@@ -616,9 +699,9 @@ jobs:
             ...fileRows,
             '',
             '### Platform Guide',
-            '- **Windows (x64):** `.msi` and `-setup.exe` installers',
-            '- **macOS (Universal):** `.dmg` disk image and `.app.tar.gz` archive (Apple Silicon & Intel)',
-            '- **Linux (x64):** `.AppImage`, `.deb`, and `.rpm` packages',
+            `- **macOS (Universal):** \`planterra-${cleanVersion}.dmg\` disk image and \`planterra-${cleanVersion}-universal.app.tar.gz\` archive (Apple Silicon & Intel)`,
+            `- **Windows (x64):** \`planterra-${cleanVersion}-setup.exe\` and \`planterra-${cleanVersion}-x64.msi\` installers`,
+            `- **Linux (x64):** \`planterra-${cleanVersion}.AppImage\`, \`planterra_${cleanVersion}_amd64.deb\`, and \`planterra-${cleanVersion}-1.x86_64.rpm\` packages`,
             `- **Web / Server Bundle:** \`planterra-web-${tag}.tar.gz\` (extract, run \`npm install --legacy-peer-deps\`, then \`NODE_ENV=production npm start\`)`,
             '- **Checksums:** `SHA256SUMS.txt`',
             '',
