@@ -1,9 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Download,
+  ExternalLink,
+  GitBranch,
   Globe,
   LocateFixed,
   Moon,
+  Package,
   RefreshCw,
   Settings,
   SlidersHorizontal,
@@ -19,6 +23,14 @@ import {
   detectRegionWithGps,
   getCountryInfo,
 } from '../services/regionService';
+import {
+  APP_VERSION,
+  GitHubLatestRelease,
+  fetchLatestGitHubRelease,
+  formatAssetSize,
+  getGitHubUrls,
+  normalizeGitHubRepo,
+} from '../services/githubService';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -36,6 +48,9 @@ interface SettingsModalProps {
   onResetAllProjectsCurrency?: () => void;
   theme: 'dark' | 'light';
   onSetTheme: (next: 'dark' | 'light') => void;
+  githubRepo: string;
+  onUpdateGitHubRepo: (repo: string) => void;
+  initialSection?: 'region' | 'github';
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -54,19 +69,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onResetAllProjectsCurrency,
   theme,
   onSetTheme,
+  githubRepo,
+  onUpdateGitHubRepo,
+  initialSection,
 }) => {
   const [isDetectingGps, setIsDetectingGps] = useState(false);
   const [detectionError, setDetectionError] = useState<string | null>(null);
+  const [repoInput, setRepoInput] = useState(githubRepo);
+  const [repoError, setRepoError] = useState<string | null>(null);
+  const [badgeError, setBadgeError] = useState<{ release: boolean; ci: boolean }>({ release: false, ci: false });
+  const [latestRelease, setLatestRelease] = useState<GitHubLatestRelease | null>(null);
+  const [isCheckingRelease, setIsCheckingRelease] = useState(false);
+  const [releaseError, setReleaseError] = useState<string | null>(null);
+  const githubSectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setRepoInput(githubRepo);
+    setBadgeError({ release: false, ci: false });
+    setLatestRelease(null);
+    setReleaseError(null);
+  }, [githubRepo]);
 
   useEffect(() => {
     if (!isOpen) return;
     setDetectionError(null);
+    setRepoError(null);
+    if (initialSection === 'github') {
+      const timer = setTimeout(() => {
+        githubSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') onClose();
+      };
+      window.addEventListener('keydown', handleKeyDown);
+      return () => {
+        clearTimeout(timer);
+        window.removeEventListener('keydown', handleKeyDown);
+      };
+    }
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, initialSection]);
 
   if (!isOpen) return null;
 
@@ -148,6 +194,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const showOverrideRow =
     (activeProjectName && !activeProjectUsesAppCurrency && activeProjectDisplayCurrency) ||
     overriddenProjectCount > 0;
+
+  const ghUrls = getGitHubUrls(githubRepo);
+
+  const handleSaveRepo = (e: React.FormEvent) => {
+    e.preventDefault();
+    setRepoError(null);
+    if (!repoInput.trim()) {
+      onUpdateGitHubRepo('');
+      return;
+    }
+    const normalized = normalizeGitHubRepo(repoInput);
+    if (!normalized) {
+      setRepoError('Enter a valid owner/repo (for example: your-org/planterra).');
+      return;
+    }
+    onUpdateGitHubRepo(normalized);
+  };
+
+  const handleCheckLatestRelease = async () => {
+    if (!ghUrls) return;
+    setIsCheckingRelease(true);
+    setReleaseError(null);
+    try {
+      const data = await fetchLatestGitHubRelease(ghUrls.repo);
+      setLatestRelease(data);
+    } catch (err: unknown) {
+      setLatestRelease(null);
+      setReleaseError(err instanceof Error ? err.message : 'Unable to fetch latest release.');
+    } finally {
+      setIsCheckingRelease(false);
+    }
+  };
 
   return (
     <div
@@ -437,6 +515,221 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span>Dark</span>
               </button>
             </div>
+          </section>
+
+          {/* GitHub Releases & Workflow Status */}
+          <section
+            ref={githubSectionRef}
+            className="pt-5 border-t border-paper-200 dark:border-stone-800 space-y-3.5"
+            aria-labelledby="settings-github-heading"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="settings-github-heading" className="text-sm font-semibold text-stone-900 dark:text-stone-100 flex items-center gap-1.5">
+                  <GitBranch className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  <span>GitHub Releases &amp; Workflow Status</span>
+                </h3>
+                <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5">
+                  Connect your GitHub repository to show live Actions badges and desktop/web release downloads.
+                </p>
+              </div>
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-paper-200/80 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border border-paper-300 dark:border-stone-700 shrink-0">
+                v{APP_VERSION}
+              </span>
+            </div>
+
+            <form onSubmit={handleSaveRepo} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={repoInput}
+                onChange={(e) => {
+                  setRepoInput(e.target.value);
+                  if (repoError) setRepoError(null);
+                }}
+                placeholder="owner/planterra (or GitHub URL)"
+                aria-label="GitHub repository slug"
+                className="flex-1 min-w-0 px-3 py-2 rounded-lg text-xs font-mono bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700 text-stone-900 dark:text-stone-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              />
+              <button
+                type="submit"
+                className="px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors shrink-0"
+              >
+                Save
+              </button>
+              {ghUrls && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRepoInput('');
+                    setRepoError(null);
+                    onUpdateGitHubRepo('');
+                  }}
+                  className="px-2.5 py-2 rounded-lg text-xs font-medium text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-200 hover:bg-paper-200/70 dark:hover:bg-stone-800 transition-colors shrink-0"
+                >
+                  Clear
+                </button>
+              )}
+            </form>
+
+            {repoError && (
+              <p role="alert" className="text-xs text-rose-700 dark:text-rose-400">
+                {repoError}
+              </p>
+            )}
+
+            {ghUrls ? (
+              <div className="rounded-xl bg-paper-100/90 dark:bg-stone-950/60 border border-paper-200 dark:border-stone-800 p-4 space-y-3">
+                {/* Live Workflow Status Badges */}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <a
+                    href={ghUrls.releaseWorkflowUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center hover:opacity-90 transition-opacity"
+                    title="Open Release & Package workflow on GitHub Actions"
+                  >
+                    {badgeError.release ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 text-stone-700 dark:text-stone-300">
+                        <span>Release &amp; Package</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </span>
+                    ) : (
+                      <img
+                        src={ghUrls.releaseBadgeUrl}
+                        alt="Release & Package workflow status"
+                        className="h-5"
+                        onError={() => setBadgeError((prev) => ({ ...prev, release: true }))}
+                      />
+                    )}
+                  </a>
+
+                  <a
+                    href={ghUrls.ciWorkflowUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center hover:opacity-90 transition-opacity"
+                    title="Open CI workflow on GitHub Actions"
+                  >
+                    {badgeError.ci ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 text-stone-700 dark:text-stone-300">
+                        <span>CI Check</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </span>
+                    ) : (
+                      <img
+                        src={ghUrls.ciBadgeUrl}
+                        alt="CI workflow status"
+                        className="h-5"
+                        onError={() => setBadgeError((prev) => ({ ...prev, ci: true }))}
+                      />
+                    )}
+                  </a>
+                </div>
+
+                {(badgeError.release || badgeError.ci) && (
+                  <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                    Badges appear automatically for public repositories once workflows have run.
+                  </p>
+                )}
+
+                {/* Release & Package Links */}
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-paper-200 dark:border-stone-800 text-xs">
+                  <a
+                    href={ghUrls.latestReleaseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    <span>Latest Release</span>
+                    <ExternalLink className="w-3 h-3 opacity-60" />
+                  </a>
+                  <a
+                    href={ghUrls.releasesUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 transition-colors"
+                  >
+                    <span>All Releases</span>
+                    <ExternalLink className="w-3 h-3 opacity-60" />
+                  </a>
+                  <a
+                    href={ghUrls.packagesUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 transition-colors"
+                  >
+                    <Package className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                    <span>GHCR Image</span>
+                    <ExternalLink className="w-3 h-3 opacity-60" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => void handleCheckLatestRelease()}
+                    disabled={isCheckingRelease}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 transition-colors disabled:opacity-50 ml-auto"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isCheckingRelease ? 'animate-spin' : ''}`} />
+                    <span>{isCheckingRelease ? 'Checking…' : 'Load Downloads'}</span>
+                  </button>
+                </div>
+
+                {releaseError && (
+                  <p role="alert" className="text-[11px] text-amber-800 dark:text-amber-300">
+                    {releaseError}
+                  </p>
+                )}
+
+                {latestRelease ? (
+                  <div className="pt-2 border-t border-paper-200 dark:border-stone-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <a
+                        href={latestRelease.htmlUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-semibold text-stone-900 dark:text-stone-100 hover:underline flex items-center gap-1.5"
+                      >
+                        <span className="font-mono text-emerald-700 dark:text-emerald-400">{latestRelease.tagName}</span>
+                        <span className="truncate">{latestRelease.name !== latestRelease.tagName ? latestRelease.name : ''}</span>
+                      </a>
+                      {latestRelease.publishedAt && (
+                        <span className="text-[11px] text-stone-500 dark:text-stone-400 shrink-0">
+                          {new Date(latestRelease.publishedAt).toLocaleDateString()}
+                        </span>
+                      )}
+                    </div>
+                    {latestRelease.assets.length > 0 ? (
+                      <div className="grid grid-cols-1 gap-1.5 max-h-40 overflow-y-auto">
+                        {latestRelease.assets.map((asset) => (
+                          <a
+                            key={asset.name}
+                            href={asset.downloadUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-paper-200 dark:border-stone-800 hover:border-emerald-500 text-[11px] transition-colors"
+                          >
+                            <span className="font-mono text-stone-800 dark:text-stone-200 truncate">{asset.name}</span>
+                            <span className="text-stone-500 dark:text-stone-400 font-mono shrink-0">{formatAssetSize(asset.size)}</span>
+                          </a>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                        No binary assets attached to {latestRelease.tagName} yet.
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                    Deliverables: Windows (<code className="font-mono">.msi</code>, <code className="font-mono">-setup.exe</code>), macOS Universal (<code className="font-mono">.dmg</code>, <code className="font-mono">.app.tar.gz</code>), Linux (<code className="font-mono">.AppImage</code>, <code className="font-mono">.deb</code>, <code className="font-mono">.rpm</code>), Web (<code className="font-mono">.tar.gz</code>), and <code className="font-mono">SHA256SUMS.txt</code>.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                No repository linked yet. Save your <code className="font-mono">owner/repo</code> above to enable live workflow badges, download links, and changelog compare URLs in exported release notes.
+              </p>
+            )}
           </section>
         </div>
 

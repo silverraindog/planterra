@@ -27,7 +27,13 @@ import { generateProjectWithAI, GenerateProjectParams } from './services/geminiS
 import { initAuth, googleSignIn, logout } from './services/authService';
 import { uploadSQLiteToGoogleDrive } from './services/googleDriveService';
 import { User } from 'firebase/auth';
-import { Sparkles, Plus } from 'lucide-react';
+import { Sparkles, Plus, Download, ExternalLink, GitBranch } from 'lucide-react';
+import {
+  APP_VERSION,
+  getGitHubUrls,
+  loadGitHubRepo,
+  saveGitHubRepo,
+} from './services/githubService';
 
 const THEME_STORAGE_KEY = 'planterra_theme';
 export type AppTheme = 'dark' | 'light';
@@ -114,6 +120,22 @@ export default function App() {
   const [isRigModalOpen, setIsRigModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<'region' | 'github'>('region');
+  const [githubRepo, setGithubRepo] = useState<string>(() => loadGitHubRepo());
+  const [footerBadgeFailed, setFooterBadgeFailed] = useState(false);
+
+  const handleUpdateGitHubRepo = useCallback((nextRepo: string) => {
+    const saved = saveGitHubRepo(nextRepo);
+    setGithubRepo(saved);
+    setFooterBadgeFailed(false);
+  }, []);
+
+  const openSettingsTo = useCallback((section: 'region' | 'github' = 'region') => {
+    setSettingsSection(section);
+    setIsSettingsModalOpen(true);
+  }, []);
+
+  const githubUrls = useMemo(() => getGitHubUrls(githubRepo), [githubRepo]);
 
   // AI Generation state
   const [isGenerating, setIsGenerating] = useState(false);
@@ -329,7 +351,7 @@ export default function App() {
         onQuickSyncDrive={handleQuickSyncDrive}
         theme={theme}
         onToggleTheme={handleToggleTheme}
-        onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
+        onOpenSettingsModal={() => openSettingsTo('region')}
       />
 
       {/* Main Content Area */}
@@ -344,7 +366,7 @@ export default function App() {
             onOpenDriveModal={() => setIsDriveModalOpen(true)}
             onOpenRigModal={() => setIsRigModalOpen(true)}
             onOpenExportModal={() => setIsExportModalOpen(true)}
-            onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
+            onOpenSettingsModal={() => openSettingsTo('region')}
           />
         ) : (
           <div className="max-w-xl mx-auto my-20 p-8 text-center bg-paper-50 dark:bg-stone-850/80 rounded-2xl border border-paper-300 dark:border-stone-800 shadow-sm dark:shadow-none space-y-4">
@@ -368,30 +390,117 @@ export default function App() {
 
       {/* Footer Info */}
       <footer className="bg-paper-50 dark:bg-stone-900 border-t border-paper-300 dark:border-stone-800/80 py-4 px-4 text-center text-[11px] text-stone-600 dark:text-stone-400 transition-colors duration-150">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
-          <div className="flex items-center gap-2 flex-wrap justify-center">
-            <span className="font-semibold text-stone-800 dark:text-stone-300">PlanTerra</span>
-            <span>• Powered by <a href="https://rig.rs/" target="_blank" rel="noopener noreferrer" className="text-amber-700 dark:text-amber-400 hover:underline">Rig.rs (rig-core 0.47)</a></span>
-            <span>• MCP Multi-Engine Grounding</span>
-            <span>• SQLite Engine</span>
-            <span>• Tauri Desktop</span>
+        <div className="max-w-7xl mx-auto flex flex-col gap-2.5">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-wrap justify-center">
+              <span className="font-semibold text-stone-800 dark:text-stone-300">PlanTerra</span>
+              <span className="font-mono text-[10px] text-stone-500 dark:text-stone-400">v{APP_VERSION}</span>
+              <span>• Powered by <a href="https://rig.rs/" target="_blank" rel="noopener noreferrer" className="text-amber-700 dark:text-amber-400 hover:underline">Rig.rs (rig-core 0.47)</a></span>
+              <span>• MCP Multi-Engine Grounding</span>
+              <span>• SQLite Engine</span>
+              <span>• Tauri Desktop</span>
+            </div>
+            <div className="flex items-center gap-3 flex-wrap justify-center">
+              <button onClick={() => setIsRigModalOpen(true)} className="hover:text-amber-700 dark:hover:text-amber-400 transition-colors">
+                Rig.rs Providers
+              </button>
+              <button onClick={() => setIsMCPModalOpen(true)} className="hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
+                MCP Tools
+              </button>
+              <button onClick={() => setIsTauriModalOpen(true)} className="hover:text-cyan-700 dark:hover:text-cyan-400 transition-colors">
+                Tauri Desktop
+              </button>
+              <button onClick={() => setIsDriveModalOpen(true)} className="hover:text-sky-700 dark:hover:text-sky-400 transition-colors">
+                Google Drive Cloud
+              </button>
+              <button onClick={() => openSettingsTo('region')} className="hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
+                Settings
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-3 flex-wrap justify-center">
-            <button onClick={() => setIsRigModalOpen(true)} className="hover:text-amber-700 dark:hover:text-amber-400 transition-colors">
-              Rig.rs Providers
-            </button>
-            <button onClick={() => setIsMCPModalOpen(true)} className="hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
-              MCP Tools
-            </button>
-            <button onClick={() => setIsTauriModalOpen(true)} className="hover:text-cyan-700 dark:hover:text-cyan-400 transition-colors">
-              Tauri Desktop
-            </button>
-            <button onClick={() => setIsDriveModalOpen(true)} className="hover:text-sky-700 dark:hover:text-sky-400 transition-colors">
-              Google Drive Cloud
-            </button>
-            <button onClick={() => setIsSettingsModalOpen(true)} className="hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
-              Settings
-            </button>
+
+          <div className="pt-2 border-t border-paper-200 dark:border-stone-800/70 flex flex-col sm:flex-row items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 flex-wrap justify-center">
+              {githubUrls ? (
+                <>
+                  <a
+                    href={githubUrls.releaseWorkflowUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center hover:opacity-90 transition-opacity"
+                    title="View Release & Package workflow on GitHub Actions"
+                  >
+                    {footerBadgeFailed ? (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 font-mono text-[10px] text-stone-700 dark:text-stone-300">
+                        <GitBranch className="w-3 h-3 text-emerald-700 dark:text-emerald-400" />
+                        <span>Release &amp; Package Workflow</span>
+                      </span>
+                    ) : (
+                      <img
+                        src={githubUrls.releaseBadgeUrl}
+                        alt="Release & Package workflow status"
+                        className="h-5"
+                        onError={() => setFooterBadgeFailed(true)}
+                      />
+                    )}
+                  </a>
+                  <span className="text-stone-400 dark:text-stone-600">•</span>
+                  <a
+                    href={githubUrls.repoUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono text-[10px] text-stone-600 dark:text-stone-400 hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline"
+                  >
+                    {githubUrls.repo}
+                  </a>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => openSettingsTo('github')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white hover:bg-paper-200/70 dark:bg-stone-800 dark:hover:bg-stone-750 border border-paper-300 dark:border-stone-700 text-[11px] font-medium text-stone-700 dark:text-stone-300 transition-colors"
+                >
+                  <GitBranch className="w-3 h-3 text-emerald-700 dark:text-emerald-400" />
+                  <span>Connect GitHub Repo for Workflow Badge &amp; Releases</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 flex-wrap justify-center">
+              {githubUrls ? (
+                <>
+                  <a
+                    href={githubUrls.latestReleaseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Download Latest Release</span>
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </a>
+                  <a
+                    href={githubUrls.releasesUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:text-stone-900 dark:hover:text-stone-200 hover:underline"
+                  >
+                    All Releases
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => openSettingsTo('github')}
+                    className="hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors"
+                  >
+                    Manage Repo
+                  </button>
+                </>
+              ) : (
+                <span className="text-[10px] text-stone-500 dark:text-stone-400 font-mono">
+                  Downloads: .msi · .exe · .dmg · .AppImage · .deb · .rpm · web.tar.gz
+                </span>
+              )}
+            </div>
           </div>
         </div>
       </footer>
@@ -434,6 +543,8 @@ export default function App() {
           isOpen={isExportModalOpen}
           onClose={() => setIsExportModalOpen(false)}
           project={activeProject}
+          githubRepo={githubRepo}
+          onOpenGitHubSettings={() => openSettingsTo('github')}
         />
       )}
 
@@ -453,6 +564,9 @@ export default function App() {
         onResetAllProjectsCurrency={handleResetAllProjectsCurrency}
         theme={theme}
         onSetTheme={setTheme}
+        githubRepo={githubRepo}
+        onUpdateGitHubRepo={handleUpdateGitHubRepo}
+        initialSection={settingsSection}
       />
     </div>
   );
