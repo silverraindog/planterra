@@ -193,7 +193,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: 'npm'
+          cache: ${{ matrix.os_key == 'linux' && 'npm' || '' }}
 
       - name: Setup Rust Stable
         uses: dtolnay/rust-toolchain@stable
@@ -232,8 +232,15 @@ jobs:
       - name: Install Frontend Dependencies & Tauri CLI
         id: deps
         shell: bash
+        env:
+          OS_KEY: ${{ matrix.os_key }}
         run: |
-          npm install --legacy-peer-deps
+          set -euo pipefail
+          if [ "$OS_KEY" != "linux" ]; then
+            # package-lock.json only contains Linux x64 native bindings (npm/cli#4828)
+            rm -rf package-lock.json node_modules
+          fi
+          npm install --legacy-peer-deps --include=optional --no-audit --no-fund
           npm install -g @tauri-apps/cli@^2
           tauri --version
 
