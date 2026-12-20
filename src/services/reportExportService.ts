@@ -6,6 +6,7 @@ import {
   normalizeBudgetConfig,
   expenseAmountInBase,
   computeBudgetSummaryAndAlerts,
+  isBudgetEnabled,
 } from '../types/project';
 import { APP_VERSION, getGitHubUrls } from './githubService';
 import { formatMoney } from './currencyService';
@@ -113,6 +114,7 @@ export interface ReleaseChangeGroups {
     photoCount: number;
     citationCount: number;
     openRiskCount: number;
+    budgetEnabled: boolean;
   };
 }
 
@@ -211,13 +213,14 @@ export function computeReleaseChanges(
   project: Project,
   baseline: ProjectReleaseSnapshot | null
 ): ReleaseChangeGroups {
+  const trackCosts = isBudgetEnabled(project);
   const budgetCfg = normalizeBudgetConfig(project.budgetConfig);
   const components = project.components || project.plants || [];
   const materials = project.materials || [];
   const tasks = project.maintenanceTasks || [];
   const expenses = project.expenses || [];
-  const estimatedBudget = materials.reduce((sum, m) => sum + Math.max(0, Number(m.estimatedCost) || 0), 0);
-  const actualSpend = expenses.reduce((sum, e) => sum + expenseAmountInBase(e, budgetCfg.baseCurrency), 0);
+  const estimatedBudget = trackCosts ? materials.reduce((sum, m) => sum + Math.max(0, Number(m.estimatedCost) || 0), 0) : 0;
+  const actualSpend = trackCosts ? expenses.reduce((sum, e) => sum + expenseAmountInBase(e, budgetCfg.baseCurrency), 0) : 0;
 
   const metrics: ReleaseChangeGroups['metrics'] = {
     componentsReady: components.filter((c) => c.isReadyOrInstalled || (c as any).isPlanted).length,
@@ -230,10 +233,11 @@ export function computeReleaseChanges(
     estimatedBudget,
     actualSpend,
     baseCurrency: budgetCfg.baseCurrency,
-    expenseCount: expenses.length,
+    expenseCount: trackCosts ? expenses.length : 0,
     photoCount: (project.workPhotos || []).length,
     citationCount: (project.citations || []).length,
     openRiskCount: (project.risks || []).filter((r) => r.status !== 'Resolved').length,
+    budgetEnabled: trackCosts,
   };
 
   const added: string[] = [];
@@ -251,7 +255,7 @@ export function computeReleaseChanges(
     if (materials.length > 0) {
       added.push(`Bill of materials with ${materials.length} item${materials.length === 1 ? '' : 's'} (${metrics.materialsAcquired} acquired)`);
     }
-    if (expenses.length > 0) {
+    if (trackCosts && expenses.length > 0) {
       added.push(`Logged ${expenses.length} expense entr${expenses.length === 1 ? 'y' : 'ies'} totaling ${actualSpend.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${budgetCfg.baseCurrency}`);
     }
     if (metrics.photoCount > 0) {
@@ -304,14 +308,18 @@ export function computeReleaseChanges(
   for (const m of materials) {
     const prev = prevMatMap.get(m.id);
     if (!prev) {
-      added.push(`Material added: **${m.item}** (est. ${budgetCfg.baseCurrency} ${Number(m.estimatedCost || 0).toLocaleString()})`);
+      added.push(
+        trackCosts
+          ? `Material added: **${m.item}** (est. ${budgetCfg.baseCurrency} ${Number(m.estimatedCost || 0).toLocaleString()})`
+          : `Material added: **${m.item}**`
+      );
     } else {
       if (!prev.purchased && m.purchased) {
         completed.push(`Material acquired: **${m.item}**`);
       } else if (prev.purchased && !m.purchased) {
         changed.push(`Material marked unpurchased: **${m.item}**`);
       }
-      if (Math.abs((prev.estimatedCost || 0) - (Number(m.estimatedCost) || 0)) > 0.01) {
+      if (trackCosts && Math.abs((prev.estimatedCost || 0) - (Number(m.estimatedCost) || 0)) > 0.01) {
         changed.push(`Material estimate updated for **${m.item}**: ${prev.estimatedCost.toLocaleString()} → ${Number(m.estimatedCost || 0).toLocaleString()} ${budgetCfg.baseCurrency}`);
       }
     }
@@ -347,15 +355,17 @@ export function computeReleaseChanges(
   }
 
   // Diff Expenses
-  const prevExpSet = new Set(baseline.expenseIds);
-  const newExpenses = expenses.filter((e) => !prevExpSet.has(e.id));
-  if (newExpenses.length > 0) {
-    const newTotal = newExpenses.reduce((sum, e) => sum + expenseAmountInBase(e, budgetCfg.baseCurrency), 0);
-    added.push(`Logged ${newExpenses.length} new expense${newExpenses.length === 1 ? '' : 's'} (+${newTotal.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${budgetCfg.baseCurrency})`);
-  }
-  const deletedExpenseCount = baseline.expenseIds.filter((id) => !expenses.some((e) => e.id === id)).length;
-  if (deletedExpenseCount > 0) {
-    removed.push(`Removed ${deletedExpenseCount} expense entr${deletedExpenseCount === 1 ? 'y' : 'ies'}`);
+  if (trackCosts) {
+    const prevExpSet = new Set(baseline.expenseIds);
+    const newExpenses = expenses.filter((e) => !prevExpSet.has(e.id));
+    if (newExpenses.length > 0) {
+      const newTotal = newExpenses.reduce((sum, e) => sum + expenseAmountInBase(e, budgetCfg.baseCurrency), 0);
+      added.push(`Logged ${newExpenses.length} new expense${newExpenses.length === 1 ? '' : 's'} (+${newTotal.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${budgetCfg.baseCurrency})`);
+    }
+    const deletedExpenseCount = baseline.expenseIds.filter((id) => !expenses.some((e) => e.id === id)).length;
+    if (deletedExpenseCount > 0) {
+      removed.push(`Removed ${deletedExpenseCount} expense entr${deletedExpenseCount === 1 ? 'y' : 'ies'}`);
+    }
   }
 
   // Diff Photos, Citations, Guide, Metadata, Layout
@@ -485,8 +495,10 @@ export function generateGitHubReleaseNotes(
     md += `| Components Ready | ${m.componentsReady} / ${m.componentsTotal} |\n`;
     md += `| Materials Acquired | ${m.materialsAcquired} / ${m.materialsTotal} (${matPct}%) |\n`;
     md += `| Maintenance Tasks | ${m.tasksCompleted} completed, ${m.tasksInProgress} in progress / ${m.tasksTotal} total (${taskPct}%) |\n`;
-    md += `| Estimated Budget | ${m.estimatedBudget.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${m.baseCurrency} |\n`;
-    md += `| Actual Spend Logged | ${m.actualSpend.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${m.baseCurrency} (${m.expenseCount} entries) |\n`;
+    if (m.budgetEnabled) {
+      md += `| Estimated Budget | ${m.estimatedBudget.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${m.baseCurrency} |\n`;
+      md += `| Actual Spend Logged | ${m.actualSpend.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${m.baseCurrency} (${m.expenseCount} entries) |\n`;
+    }
     md += `| Work Photos & Citations | ${m.photoCount} photos · ${m.citationCount} citations |\n\n`;
   }
 
@@ -594,12 +606,13 @@ export function generateMarkdownReport(
   options: ExportOptions = defaultExportOptions,
   currencyCtx?: ReportCurrencyContext
 ): string {
+  const trackCosts = isBudgetEnabled(project);
   const componentsList = project.components || project.plants || [];
   const expenses = project.expenses || [];
   const risks = project.risks || [];
   const workPhotos = project.workPhotos || [];
-  const expensePhotos = expenses.filter((e) => Boolean(e.workPhotoUrl));
-  const receiptPhotos = expenses.filter((e) => Boolean(e.receiptImageUrl));
+  const expensePhotos = trackCosts ? expenses.filter((e) => Boolean(e.workPhotoUrl)) : [];
+  const receiptPhotos = trackCosts ? expenses.filter((e) => Boolean(e.receiptImageUrl)) : [];
   const money = resolveReportFormatter(project, currencyCtx);
   const budgetSummary = computeBudgetSummaryAndAlerts(project.materials || [], expenses, project.budgetConfig);
   const purchasedCost = (project.materials || []).filter((m) => m.purchased).reduce((sum, m) => sum + (m.estimatedCost || 0), 0);
@@ -613,7 +626,9 @@ export function generateMarkdownReport(
   md += `> **Environmental Rating:** ${project.hardinessZoneOrClimate || 'Standard Climate'}  \n`;
   md += `> **Dimensions / Scale:** ${project.dimensions}  \n`;
   md += `> **Operating Medium:** ${project.primaryMedium}  \n`;
-  md += `> **Reporting Currency:** ${money.effectiveCurrency}${money.effectiveCurrency !== money.baseCurrency ? ` (converted from ${money.baseCurrency})` : ''}  \n`;
+  if (trackCosts) {
+    md += `> **Reporting Currency:** ${money.effectiveCurrency}${money.effectiveCurrency !== money.baseCurrency ? ` (converted from ${money.baseCurrency})` : ''}  \n`;
+  }
   md += `> **Generated:** ${new Date(project.createdAt).toLocaleDateString()}  \n\n`;
   md += `---\n\n`;
 
@@ -655,23 +670,33 @@ export function generateMarkdownReport(
   }
 
   if (options.includeMaterials && project.materials?.length > 0) {
-    md += `## ${sectionNum++}. Bill of Materials & Estimated Budget\n\n`;
-    md += `| Item Description | Category | Quantity | Est. Cost (${money.effectiveCurrency}) | Status | Supplier |\n`;
-    md += `|:---|:---|:---|:---:|:---:|:---|\n`;
-    project.materials.forEach((m) => {
-      const status = m.purchased ? '✅ Acquired' : '⚪ Needed';
-      md += `| **${m.item}** | ${m.category} | ${m.quantity} | ${money.formatBase(m.estimatedCost)} | ${status} | ${m.supplierOrSource || 'Local Supply'} |\n`;
-    });
-    md += `\n`;
-    md += `**Budget Summary (${money.effectiveCurrency}):**\n`;
-    md += `- **Total Estimated Expenditure:** ${money.formatBase(budgetSummary.totalEstimatedBase)}\n`;
-    if (budgetSummary.config.customBudgetCap !== null) {
-      md += `- **Custom Budget Cap:** ${money.formatBase(budgetSummary.config.customBudgetCap)}\n`;
+    md += `## ${sectionNum++}. Bill of Materials${trackCosts ? ' & Estimated Budget' : ''}\n\n`;
+    if (trackCosts) {
+      md += `| Item Description | Category | Quantity | Est. Cost (${money.effectiveCurrency}) | Status | Supplier |\n`;
+      md += `|:---|:---|:---|:---:|:---:|:---|\n`;
+      project.materials.forEach((m) => {
+        const status = m.purchased ? '✅ Acquired' : '⚪ Needed';
+        md += `| **${m.item}** | ${m.category} | ${m.quantity} | ${money.formatBase(m.estimatedCost)} | ${status} | ${m.supplierOrSource || 'Local Supply'} |\n`;
+      });
+      md += `\n`;
+      md += `**Budget Summary (${money.effectiveCurrency}):**\n`;
+      md += `- **Total Estimated Expenditure:** ${money.formatBase(budgetSummary.totalEstimatedBase)}\n`;
+      if (budgetSummary.config.customBudgetCap !== null) {
+        md += `- **Custom Budget Cap:** ${money.formatBase(budgetSummary.config.customBudgetCap)}\n`;
+      }
+      md += `- **Total Acquired / Invested (BOM):** ${money.formatBase(purchasedCost)} (${budgetSummary.totalEstimatedBase > 0 ? Math.round((purchasedCost / budgetSummary.totalEstimatedBase) * 100) : 0}%)\n\n`;
+    } else {
+      md += `| Item Description | Category | Quantity | Status | Supplier |\n`;
+      md += `|:---|:---|:---|:---:|:---|\n`;
+      project.materials.forEach((m) => {
+        const status = m.purchased ? '✅ Acquired' : '⚪ Needed';
+        md += `| **${m.item}** | ${m.category} | ${m.quantity} | ${status} | ${m.supplierOrSource || 'Local Supply'} |\n`;
+      });
+      md += `\n`;
     }
-    md += `- **Total Acquired / Invested (BOM):** ${money.formatBase(purchasedCost)} (${budgetSummary.totalEstimatedBase > 0 ? Math.round((purchasedCost / budgetSummary.totalEstimatedBase) * 100) : 0}%)\n\n`;
   }
 
-  if (options.includeExpenses && expenses.length > 0) {
+  if (trackCosts && options.includeExpenses && expenses.length > 0) {
     md += `## ${sectionNum++}. Expenses Log & Budget Variance\n\n`;
     const variance = budgetSummary.effectiveBudgetBase - budgetSummary.totalActualBase;
     md += `- **Planned Budget:** ${money.formatBase(budgetSummary.effectiveBudgetBase)}\n`;
@@ -790,8 +815,9 @@ export async function downloadPdfReport(
     format: 'a4',
   });
 
+  const trackCosts = isBudgetEnabled(project);
   const money = resolveReportFormatter(project, currencyCtx);
-  const expenses = project.expenses || [];
+  const expenses = trackCosts ? project.expenses || [] : [];
   const risks = project.risks || [];
   const workPhotos = project.workPhotos || [];
   const budgetSummary = computeBudgetSummaryAndAlerts(project.materials || [], expenses, project.budgetConfig);
@@ -833,7 +859,11 @@ export async function downloadPdfReport(
   doc.setFontSize(9);
   doc.setTextColor(214, 211, 209);
   doc.text('Universal Project Blueprint & Specification Report', margin + 15, y + 42);
-  doc.text(`Generated: ${new Date().toLocaleDateString()} • Currency: ${money.effectiveCurrency}`, margin + 15, y + 55);
+  doc.text(
+    `Generated: ${new Date().toLocaleDateString()}${trackCosts ? ` • Currency: ${money.effectiveCurrency}` : ''}`,
+    margin + 15,
+    y + 55
+  );
 
   y += 85;
 
@@ -980,7 +1010,11 @@ export async function downloadPdfReport(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.setTextColor(16, 185, 129);
-    doc.text(`${sectionNum++}. Bill of Materials & Budget (${money.effectiveCurrency})`, margin, y);
+    doc.text(
+      `${sectionNum++}. Bill of Materials${trackCosts ? ` & Budget (${money.effectiveCurrency})` : ''}`,
+      margin,
+      y
+    );
     y += 14;
 
     doc.setFillColor(245, 245, 244);
@@ -989,9 +1023,11 @@ export async function downloadPdfReport(
     doc.setFontSize(8.5);
     doc.setTextColor(68, 64, 60);
     doc.text('Item Description', margin + 6, y + 12);
-    doc.text('Category', margin + 205, y + 12);
-    doc.text('Qty', margin + 320, y + 12);
-    doc.text('Est. Cost', margin + 410, y + 12);
+    doc.text('Category', margin + (trackCosts ? 205 : 230), y + 12);
+    doc.text('Qty', margin + (trackCosts ? 320 : 375), y + 12);
+    if (trackCosts) {
+      doc.text('Est. Cost', margin + 410, y + 12);
+    }
     y += 20;
 
     project.materials.forEach((m) => {
@@ -999,28 +1035,34 @@ export async function downloadPdfReport(
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(40, 40, 40);
-      doc.text(doc.splitTextToSize(m.item, 190)[0], margin + 6, y);
-      doc.text(doc.splitTextToSize(m.category, 108)[0], margin + 205, y);
-      doc.text(doc.splitTextToSize(m.quantity, 82)[0], margin + 320, y);
-      doc.setFont('helvetica', 'bold');
-      doc.text(money.formatBase(m.estimatedCost), margin + 410, y);
+      doc.text(doc.splitTextToSize(m.item, trackCosts ? 190 : 215)[0], margin + 6, y);
+      doc.text(doc.splitTextToSize(m.category, trackCosts ? 108 : 135)[0], margin + (trackCosts ? 205 : 230), y);
+      doc.text(doc.splitTextToSize(m.quantity, 82)[0], margin + (trackCosts ? 320 : 375), y);
+      if (trackCosts) {
+        doc.setFont('helvetica', 'bold');
+        doc.text(money.formatBase(m.estimatedCost), margin + 410, y);
+      }
       y += 14;
     });
 
-    checkPageBreak(24);
-    doc.setDrawColor(200, 200, 200);
-    doc.line(margin, y - 4, pageWidth - margin, y - 4);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
-    doc.setTextColor(24, 24, 27);
-    doc.text('Total Estimated Budget:', margin + 260, y + 6);
-    doc.setTextColor(16, 185, 129);
-    doc.text(money.formatBase(budgetSummary.totalEstimatedBase), margin + 410, y + 6);
-    y += 22;
+    if (trackCosts) {
+      checkPageBreak(24);
+      doc.setDrawColor(200, 200, 200);
+      doc.line(margin, y - 4, pageWidth - margin, y - 4);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(24, 24, 27);
+      doc.text('Total Estimated Budget:', margin + 260, y + 6);
+      doc.setTextColor(16, 185, 129);
+      doc.text(money.formatBase(budgetSummary.totalEstimatedBase), margin + 410, y + 6);
+      y += 22;
+    } else {
+      y += 10;
+    }
   }
 
   // --- Expenses Log & Budget Variance ---
-  if (options.includeExpenses && expenses.length > 0) {
+  if (trackCosts && options.includeExpenses && expenses.length > 0) {
     checkPageBreak(90);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);

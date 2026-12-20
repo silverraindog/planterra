@@ -25,7 +25,7 @@ interface NewProjectModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSubmit: (params: GenerateProjectParams) => Promise<void>;
-  onCreateFromTemplate?: (template: ProjectTemplateDefinition, overrides: { location: string; timezone: string; hemisphere: 'Northern' | 'Southern' }) => Promise<void> | void;
+  onCreateFromTemplate?: (template: ProjectTemplateDefinition, overrides: { location: string; timezone: string; hemisphere: 'Northern' | 'Southern'; includeBudget?: boolean }) => Promise<void> | void;
   isGenerating: boolean;
   ollamaConfig?: OllamaConfig;
   onUpdateOllamaConfig?: (next: OllamaConfig) => void;
@@ -51,6 +51,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   const [dimensions, setDimensions] = useState('12 ft x 16 ft');
   const [environmentConditions, setEnvironmentConditions] = useState('Outdoor / Workshop site');
   const [primaryMedium, setPrimaryMedium] = useState('Timber, hardware, electrical');
+  const [includeBudget, setIncludeBudget] = useState(true);
   const [generationStep, setGenerationStep] = useState(0);
   const [isLocating, setIsLocating] = useState(false);
   const [isSearchingLocation, setIsSearchingLocation] = useState(false);
@@ -147,6 +148,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       dimensions,
       environmentConditions,
       primaryMedium,
+      includeBudget,
     });
   };
 
@@ -313,6 +315,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                               location: location || 'Local Climate',
                               timezone: timezone || 'UTC',
                               hemisphere,
+                              includeBudget,
                             })
                           }
                           className="flex-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold transition-colors"
@@ -543,11 +546,31 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
               </div>
             </div>
 
+            {/* Optional Costing / Budget Toggle */}
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-paper-100/80 dark:bg-stone-850/60 border border-paper-300 dark:border-stone-750 cursor-pointer text-xs">
+              <input
+                type="checkbox"
+                checked={includeBudget}
+                onChange={(e) => setIncludeBudget(e.target.checked)}
+                className="mt-0.5 rounded accent-emerald-600"
+              />
+              <div>
+                <span className="font-semibold text-stone-900 dark:text-stone-100 block">
+                  Include Budget &amp; Cost Tracking (optional)
+                </span>
+                <span className="text-[11px] text-stone-600 dark:text-stone-400">
+                  {includeBudget
+                    ? 'Generates estimated material pricing and enables the Budget & Expense tracker.'
+                    : 'Materials & quantities checklist only — hides prices, budgets, and expense tracking.'}
+                </span>
+              </div>
+            </label>
+
             {/* MCP & Rig.rs Banner */}
             <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-xl p-3 flex items-start gap-2.5 text-xs text-emerald-800 dark:text-emerald-300">
               <Search className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
               <div>
-                <span className="font-semibold text-emerald-900 dark:text-emerald-200">Rig.rs &amp; MCP Multi-Engine Search Active:</span> The agent will consult Google Search and technical domain databases to synthesize a project blueprint with verified citations and seasonal schedules.
+                <span className="font-semibold text-emerald-900 dark:text-emerald-200">Rig.rs &amp; MCP Multi-Engine Search Active:</span> The agent will consult Google Search and web visual references to synthesize a project blueprint with verified citations, internet photos, and seasonal schedules.
               </div>
             </div>
 

@@ -5,6 +5,7 @@ import {
   MaterialItem,
   MaintenanceTask,
   ProjectRisk,
+  isBudgetEnabled,
 } from '../types/project';
 import { refineProjectWithAI, ProjectRefinementResult } from '../services/geminiService';
 import { OllamaConfig } from '../services/ollamaService';
@@ -37,6 +38,7 @@ interface AIRefineModalProps {
   ollamaConfig?: OllamaConfig;
   onUpdateOllamaConfig?: (next: OllamaConfig) => void;
   onOpenOllamaSettings?: () => void;
+  initialInstruction?: string;
 }
 
 const REFINE_PRESETS = [
@@ -55,6 +57,7 @@ export const AIRefineModal: React.FC<AIRefineModalProps> = ({
   ollamaConfig,
   onUpdateOllamaConfig,
   onOpenOllamaSettings,
+  initialInstruction,
 }) => {
   const [selectedPreset, setSelectedPreset] = useState('balanced');
   const [prompt, setPrompt] = useState(REFINE_PRESETS[0].prompt);
@@ -74,7 +77,14 @@ export const AIRefineModal: React.FC<AIRefineModalProps> = ({
     if (!isOpen) return;
     setError(null);
     setResult(null);
-  }, [isOpen, project.id]);
+    if (initialInstruction && initialInstruction.trim()) {
+      setSelectedPreset('custom');
+      setPrompt(initialInstruction.trim());
+    } else {
+      setSelectedPreset('balanced');
+      setPrompt(REFINE_PRESETS[0].prompt);
+    }
+  }, [isOpen, project.id, initialInstruction]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -86,6 +96,8 @@ export const AIRefineModal: React.FC<AIRefineModalProps> = ({
   }, [isOpen, isRefining, onClose]);
 
   if (!isOpen) return null;
+
+  const trackCosts = isBudgetEnabled(project);
 
   const initChecks = (len: number) => Object.fromEntries(Array.from({ length: len }, (_, i) => [i, true]));
 
@@ -141,7 +153,12 @@ export const AIRefineModal: React.FC<AIRefineModalProps> = ({
         .map((c, idx) => ({ ...c, id: `c-ai-${idx}-${suffix}`, isReadyOrInstalled: false })),
       newMaterials: result.materials
         .filter((_, i) => pickMaterials[i])
-        .map((m, idx) => ({ ...m, id: `m-ai-${idx}-${suffix}`, purchased: false })),
+        .map((m, idx) => ({
+          ...m,
+          id: `m-ai-${idx}-${suffix}`,
+          estimatedCost: trackCosts ? Number(m.estimatedCost) || 0 : 0,
+          purchased: false,
+        })),
       newTasks: result.maintenanceTasks
         .filter((_, i) => pickTasks[i])
         .map((t, idx) => ({ ...t, id: `t-ai-${idx}-${suffix}`, completed: false, status: 'todo' })),
@@ -351,9 +368,11 @@ export const AIRefineModal: React.FC<AIRefineModalProps> = ({
                             <div className="font-semibold">{m.item}</div>
                             <div className="text-[11px] text-stone-600 dark:text-stone-400">{m.category} · {m.quantity}</div>
                           </div>
-                          <span className="font-mono font-semibold text-amber-700 dark:text-amber-400 shrink-0">
-                            ~{m.estimatedCost}
-                          </span>
+                          {trackCosts && (
+                            <span className="font-mono font-semibold text-amber-700 dark:text-amber-400 shrink-0">
+                              ~{m.estimatedCost}
+                            </span>
+                          )}
                         </div>
                       </label>
                     ))}

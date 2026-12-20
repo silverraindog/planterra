@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Project, getTaskStatus } from '../types/project';
+import { Project, getTaskStatus, isBudgetEnabled } from '../types/project';
 import {
   Search,
   X,
@@ -24,10 +24,12 @@ import {
   Settings,
   ArrowRight,
   CornerDownLeft,
+  Lightbulb,
 } from 'lucide-react';
 
 export type JumpTab =
   | 'overview'
+  | 'ideas'
   | 'tables'
   | 'budget'
   | 'photos'
@@ -44,7 +46,7 @@ export type JumpTab =
 
 interface SearchEntry {
   id: string;
-  group: 'Actions' | 'Projects' | 'Components & Materials' | 'Tasks & Schedule' | 'Risks & Expenses';
+  group: 'Actions' | 'Projects' | 'Ideas & Visuals' | 'Components & Materials' | 'Tasks & Schedule' | 'Risks & Expenses';
   title: string;
   subtitle: string;
   keywords: string;
@@ -125,6 +127,16 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
     if (activeProject) {
       entries.push(
+        {
+          id: 'act-ideas',
+          group: 'Actions',
+          title: 'Open Ideas & Web Images Studio',
+          subtitle: `Brainstorm concepts and pull internet photos for ${activeProject.name}`,
+          keywords: 'ideas images photos inspiration web internet moodboard ai',
+          icon: Lightbulb,
+          badge: `${activeProject.ideas?.length || 0}`,
+          onSelect: () => onSelectProjectAndTab(activeProject.id, 'ideas'),
+        },
         {
           id: 'act-refine',
           group: 'Actions',
@@ -243,6 +255,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         onSelect: () => onSelectProjectAndTab(p.id, 'overview'),
       });
 
+      for (const idea of p.ideas || []) {
+        entries.push({
+          id: `idea-${p.id}-${idea.id}`,
+          group: 'Ideas & Visuals',
+          title: idea.title,
+          subtitle: `${p.name} · ${idea.description}`,
+          keywords: `${idea.title} ${idea.description} ${(idea.tags || []).join(' ')} ${p.name}`,
+          icon: Lightbulb,
+          badge: idea.imageUrl ? 'Photo' : 'Idea',
+          onSelect: () => onSelectProjectAndTab(p.id, 'ideas'),
+        });
+      }
+
       for (const comp of p.components || p.plants || []) {
         entries.push({
           id: `comp-${p.id}-${comp.id}`,
@@ -309,17 +334,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         });
       }
 
-      for (const exp of p.expenses || []) {
-        entries.push({
-          id: `exp-${p.id}-${exp.id}`,
-          group: 'Risks & Expenses',
-          title: exp.title,
-          subtitle: `${p.name} · ${exp.date} · ${exp.vendor || exp.category}`,
-          keywords: `${exp.title} ${exp.vendor || ''} ${exp.receiptRef || ''} ${exp.category} ${p.name}`,
-          icon: Wallet,
-          badge: `${exp.currency} ${exp.amount}`,
-          onSelect: () => onSelectProjectAndTab(p.id, 'budget'),
-        });
+      if (isBudgetEnabled(p)) {
+        for (const exp of p.expenses || []) {
+          entries.push({
+            id: `exp-${p.id}-${exp.id}`,
+            group: 'Risks & Expenses',
+            title: exp.title,
+            subtitle: `${p.name} · ${exp.date} · ${exp.vendor || exp.category}`,
+            keywords: `${exp.title} ${exp.vendor || ''} ${exp.receiptRef || ''} ${exp.category} ${p.name}`,
+            icon: Wallet,
+            badge: `${exp.currency} ${exp.amount}`,
+            onSelect: () => onSelectProjectAndTab(p.id, 'budget'),
+          });
+        }
       }
     }
 

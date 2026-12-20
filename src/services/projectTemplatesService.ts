@@ -306,10 +306,11 @@ export const PROJECT_TEMPLATES: ProjectTemplateDefinition[] = [
 
 export function instantiateProjectFromTemplate(
   template: ProjectTemplateDefinition,
-  overrides?: { location?: string; timezone?: string; hemisphere?: 'Northern' | 'Southern' }
+  overrides?: { location?: string; timezone?: string; hemisphere?: 'Northern' | 'Southern'; includeBudget?: boolean }
 ): Project {
   const nowIso = new Date().toISOString();
   const todayIso = toLocalIsoDate(new Date());
+  const trackCosts = overrides?.includeBudget !== false;
   const detectedTz = overrides?.timezone || (() => {
     try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; }
   })();
@@ -328,6 +329,7 @@ export function instantiateProjectFromTemplate(
   const materials: MaterialItem[] = template.materials.map((m, idx) => ({
     ...m,
     id: `m-${idx + 1}-${idSuffix}`,
+    estimatedCost: trackCosts ? m.estimatedCost : 0,
     purchased: false,
   }));
   const maintenanceTasks: MaintenanceTask[] = template.maintenanceTasks.map((t, idx) => ({
@@ -361,7 +363,7 @@ export function instantiateProjectFromTemplate(
     maintenanceTasks,
     expenses: [],
     layout: createDefaultLayout(template.dimensions),
-    budgetConfig: createDefaultBudgetConfig(),
+    budgetConfig: createDefaultBudgetConfig(trackCosts),
     citations: [],
     ideas: [],
     workPhotos: [],

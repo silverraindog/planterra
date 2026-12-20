@@ -53,7 +53,7 @@ import {
   resolveConversionRate,
 } from '../services/currencyService';
 import { ResolvedRegion } from '../services/regionService';
-import { computeBudgetSummaryAndAlerts, expenseAmountInBase, normalizeBudgetConfig } from '../types/project';
+import { computeBudgetSummaryAndAlerts, expenseAmountInBase, isBudgetEnabled, normalizeBudgetConfig } from '../types/project';
 
 interface ExportReportModalProps {
   isOpen: boolean;
@@ -100,6 +100,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
     setBaselineFeedback(null);
   }, [isOpen, project.id, project.name]);
 
+  const trackCosts = isBudgetEnabled(project);
   const budgetCfg = useMemo(() => normalizeBudgetConfig(project.budgetConfig), [project.budgetConfig]);
   const currencyCtx = useMemo(() => {
     const base = budgetCfg.baseCurrency;
@@ -546,11 +547,11 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                     { key: 'includeSummary', label: 'Executive Summary' },
                     { key: 'includeGuide', label: 'Construction Guide' },
                     { key: 'includeComponents', label: 'Components & Flora' },
-                    { key: 'includeMaterials', label: 'Materials & Budget' },
-                    { key: 'includeExpenses', label: 'Expenses Log' },
+                    { key: 'includeMaterials', label: trackCosts ? 'Materials & Budget' : 'Bill of Materials' },
+                    ...(trackCosts ? [{ key: 'includeExpenses', label: 'Expenses Log' }] : []),
                     { key: 'includeMaintenance', label: 'Seasonal Tasks' },
                     { key: 'includeRisks', label: 'Risks & Milestones' },
-                    { key: 'includePhotos', label: 'Photos & Receipts' },
+                    { key: 'includePhotos', label: trackCosts ? 'Photos & Receipts' : 'Work Photos' },
                     { key: 'includeCitations', label: 'Research Citations' },
                   ].map((item) => (
                     <label
@@ -835,18 +836,22 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                             {releaseChanges.metrics.tasksCompleted} / {releaseChanges.metrics.tasksTotal}
                           </span>
                         </div>
-                        <div className="p-2 rounded-lg bg-paper-100/80 dark:bg-stone-900 border border-paper-200 dark:border-stone-800">
-                          <span className="block text-[10px] text-stone-500 dark:text-stone-400 font-sans">Est. Budget</span>
-                          <span className="font-bold text-stone-900 dark:text-stone-100">
-                            {releaseChanges.metrics.estimatedBudget.toLocaleString(undefined, { maximumFractionDigits: 2 })} {releaseChanges.metrics.baseCurrency}
-                          </span>
-                        </div>
-                        <div className="p-2 rounded-lg bg-paper-100/80 dark:bg-stone-900 border border-paper-200 dark:border-stone-800">
-                          <span className="block text-[10px] text-stone-500 dark:text-stone-400 font-sans">Actual Spend</span>
-                          <span className="font-bold text-amber-700 dark:text-amber-400">
-                            {releaseChanges.metrics.actualSpend.toLocaleString(undefined, { maximumFractionDigits: 2 })} {releaseChanges.metrics.baseCurrency}
-                          </span>
-                        </div>
+                        {releaseChanges.metrics.budgetEnabled && (
+                          <>
+                            <div className="p-2 rounded-lg bg-paper-100/80 dark:bg-stone-900 border border-paper-200 dark:border-stone-800">
+                              <span className="block text-[10px] text-stone-500 dark:text-stone-400 font-sans">Est. Budget</span>
+                              <span className="font-bold text-stone-900 dark:text-stone-100">
+                                {releaseChanges.metrics.estimatedBudget.toLocaleString(undefined, { maximumFractionDigits: 2 })} {releaseChanges.metrics.baseCurrency}
+                              </span>
+                            </div>
+                            <div className="p-2 rounded-lg bg-paper-100/80 dark:bg-stone-900 border border-paper-200 dark:border-stone-800">
+                              <span className="block text-[10px] text-stone-500 dark:text-stone-400 font-sans">Actual Spend</span>
+                              <span className="font-bold text-amber-700 dark:text-amber-400">
+                                {releaseChanges.metrics.actualSpend.toLocaleString(undefined, { maximumFractionDigits: 2 })} {releaseChanges.metrics.baseCurrency}
+                              </span>
+                            </div>
+                          </>
+                        )}
                         <div className="p-2 rounded-lg bg-paper-100/80 dark:bg-stone-900 border border-paper-200 dark:border-stone-800">
                           <span className="block text-[10px] text-stone-500 dark:text-stone-400 font-sans">Docs &amp; Sources</span>
                           <span className="font-bold text-stone-900 dark:text-stone-100">
@@ -918,7 +923,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                   {options.includeMaterials && project.materials?.length > 0 && (
                     <div className="space-y-1.5">
                       <h3 className="font-bold text-xs border-b border-paper-300 dark:border-stone-800 pb-1 text-emerald-800 dark:text-emerald-400">
-                        3. Bill of Materials ({project.materials.length} items · {currencyCtx.displayCurrency})
+                        3. Bill of Materials ({project.materials.length} items{trackCosts ? ` · ${currencyCtx.displayCurrency}` : ''})
                       </h3>
                       <div className="overflow-x-auto">
                         <table className="w-full text-left text-[11px] font-mono divide-y divide-paper-300 dark:divide-stone-800 tabular-nums">
@@ -927,7 +932,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                               <th className="py-1">Item</th>
                               <th className="py-1">Category</th>
                               <th className="py-1">Qty</th>
-                              <th className="py-1 text-right">Est. Cost</th>
+                              {trackCosts && <th className="py-1 text-right">Est. Cost</th>}
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-paper-200 dark:divide-stone-800/60 text-stone-800 dark:text-stone-300">
@@ -936,9 +941,11 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                                 <td className="py-1">{m.item}</td>
                                 <td className="py-1 text-stone-600 dark:text-stone-400">{m.category}</td>
                                 <td className="py-1 text-stone-600 dark:text-stone-400">{m.quantity}</td>
-                                <td className="py-1 text-right text-amber-700 dark:text-amber-400 font-bold">
-                                  {formatMoney((m.estimatedCost || 0) * currencyCtx.exchangeRate, currencyCtx.displayCurrency, { locale: currencyCtx.locale })}
-                                </td>
+                                {trackCosts && (
+                                  <td className="py-1 text-right text-amber-700 dark:text-amber-400 font-bold">
+                                    {formatMoney((m.estimatedCost || 0) * currencyCtx.exchangeRate, currencyCtx.displayCurrency, { locale: currencyCtx.locale })}
+                                  </td>
+                                )}
                               </tr>
                             ))}
                           </tbody>
@@ -947,7 +954,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                     </div>
                   )}
 
-                  {options.includeExpenses && (project.expenses?.length || 0) > 0 && (
+                  {trackCosts && options.includeExpenses && (project.expenses?.length || 0) > 0 && (
                     <div className="space-y-1.5">
                       <h3 className="font-bold text-xs border-b border-paper-300 dark:border-stone-800 pb-1 text-emerald-800 dark:text-emerald-400">
                         Expenses Log ({project.expenses!.length} entries · {formatMoney(budgetSummary.totalActualBase * currencyCtx.exchangeRate, currencyCtx.displayCurrency, { locale: currencyCtx.locale })} spent)

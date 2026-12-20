@@ -110,6 +110,98 @@ const visualIdeasDatabase: Record<string, Array<{ title: string; description: st
   ]
 };
 
+const ALLOWED_WEB_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+interface ServerWebImage {
+  imageUrl: string;
+  sourceUrl: string;
+  title: string;
+  credit: string;
+  queryUsed: string;
+}
+
+function stripTags(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function safeHttpUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+async function searchInternetImagesServer(rawQuery: string, limit = 6): Promise<ServerWebImage[]> {
+  const words = rawQuery
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2);
+  const queries = Array.from(
+    new Set(
+      [
+        words.slice(0, 4).join(' '),
+        words.length >= 3 ? words.slice(0, 2).join(' ') : '',
+        words.length >= 2 ? words[0] : '',
+      ].filter(Boolean),
+    ),
+  );
+
+  for (const q of queries) {
+    try {
+      const apiUrl =
+        'https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6' +
+        `&gsrsearch=${encodeURIComponent(q)}` +
+        `&gsrlimit=${Math.min(16, Math.max(limit * 2, 6))}` +
+        '&prop=imageinfo&iiprop=url|mime|size|extmetadata&iiurlwidth=960&format=json&origin=*';
+      const resp = await fetch(apiUrl, {
+        headers: { 'User-Agent': 'PlanTerra/0.1 (planner web image lookup)' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!resp.ok) continue;
+      const json: any = await resp.json();
+      const pages = Object.values(json?.query?.pages || {}) as any[];
+      const hits: ServerWebImage[] = [];
+
+      for (const page of pages) {
+        const info = page?.imageinfo?.[0];
+        const mime = String(info?.mime || '').toLowerCase();
+        if (!ALLOWED_WEB_IMAGE_MIMES.has(mime)) continue;
+        if ((Number(info?.width) || 0) > 0 && Number(info.width) < 320) continue;
+
+        const imageUrl = safeHttpUrl(info?.thumburl || info?.url);
+        if (!imageUrl) continue;
+        const sourceUrl = safeHttpUrl(info?.descriptionurl || info?.url) || imageUrl;
+        const title =
+          stripTags(info?.extmetadata?.ObjectName?.value) ||
+          String(page?.title || '')
+            .replace(/^File:/i, '')
+            .replace(/\.[a-z0-9]+$/i, '')
+            .replace(/[_-]+/g, ' ')
+            .trim() ||
+          q;
+        const artist = stripTags(info?.extmetadata?.Artist?.value);
+        const license = stripTags(info?.extmetadata?.LicenseShortName?.value);
+        const credit = ['Wikimedia Commons', artist ? artist.slice(0, 48) : '', license].filter(Boolean).join(' · ');
+
+        hits.push({ imageUrl, sourceUrl, title: title.slice(0, 100), credit, queryUsed: q });
+        if (hits.length >= limit) break;
+      }
+
+      if (hits.length > 0) return hits;
+    } catch {
+      // Try shorter fallback query
+    }
+  }
+  return [];
+}
+
 // -----------------------------------------------------------------------------
 // MCP Protocol Definitions (Model Context Protocol JSON-RPC 2.0)
 // -----------------------------------------------------------------------------
@@ -258,7 +350,9 @@ app.post('/api/project/generate', async (req: Request, res: Response) => {
       dimensions,
       environmentConditions,
       primaryMedium,
+      includeBudget = true,
     } = req.body;
+    const trackCosts = includeBudget !== false;
 
     if (!name || !description) {
       return res.status(400).json({ error: 'Project name and description are required.' });
@@ -331,7 +425,7 @@ Return your response in pure valid JSON format with EXACTLY this structure:
       "item": "Material or tool item name",
       "category": "Lumber & Timber" | "Hardware & Fasteners" | "Electrical & Solar" | "Plumbing & Piping" | "Soil & Compost" | "Liner & Filtration" | "Finishes & Sealants" | "Tools & Equipment" | "Other",
       "quantity": "e.g. 12 units, 2 rolls, or 50 lbs",
-      "estimatedCost": 85,
+      "estimatedCost": ${trackCosts ? 85 : 0},
       "purchased": false,
       "supplierOrSource": "Home center, electrical supplier, or nursery"
     }
@@ -348,6 +442,14 @@ Return your response in pure valid JSON format with EXACTLY this structure:
       "targetMonth": "e.g. April or October (adapted to ${hemisphere} hemisphere)"
     }
   ],
+  "visualIdeas": [
+    {
+      "title": "Design idea title",
+      "description": "1-2 sentences describing the practical design approach or aesthetic enhancement",
+      "imageQuery": "2-3 concise English photographic keywords for finding a real reference photo online",
+      "tags": ["Tag 1", "Tag 2"]
+    }
+  ],
   "searchCitations": [
     {
       "title": "Technical Authority or Publication Title",
@@ -356,7 +458,7 @@ Return your response in pure valid JSON format with EXACTLY this structure:
     }
   ]
 }
-Do not wrap in backticks or markdown, return raw parseable JSON. Ensure at least 4-6 components, 5-8 materials with realistic costs, and 4-8 maintenance tasks spanning all 4 seasons.
+Do not wrap in backticks or markdown, return raw parseable JSON. Ensure at least 4-6 components, 5-8 materials${trackCosts ? ' with realistic costs' : ' (no pricing needed: set estimatedCost to 0 on every material)'}, 4-8 maintenance tasks spanning all 4 seasons, and 3 visualIdeas with concise photo search queries.
 `;
 
     let generatedData: any = null;
@@ -445,12 +547,49 @@ Do not wrap in backticks or markdown, return raw parseable JSON. Ensure at least
       ideaCategory = 'garden';
     }
 
-    const ideas = (visualIdeasDatabase[ideaCategory] || visualIdeasDatabase.general).map((item, idx) => ({
-      id: `idea-${idx + 1}`,
-      title: item.title,
-      description: item.description,
-      imageUrl: item.imageUrl,
-      tags: item.tags
+    const baseIdeas = visualIdeasDatabase[ideaCategory] || visualIdeasDatabase.general;
+    const rawVisualIdeas: Array<{ title: string; description: string; imageQuery: string; tags: string[] }> =
+      Array.isArray(generatedData.visualIdeas) && generatedData.visualIdeas.length > 0
+        ? generatedData.visualIdeas.slice(0, 4).map((vi: any, idx: number) => ({
+            title: String(vi?.title || `${name} Concept ${idx + 1}`).slice(0, 120),
+            description: String(vi?.description || 'Visual inspiration and practical design idea.').slice(0, 320),
+            imageQuery: String(vi?.imageQuery || `${category || name}`).slice(0, 60),
+            tags: Array.isArray(vi?.tags) ? vi.tags.map(String).slice(0, 4) : [category || 'Idea'],
+          }))
+        : baseIdeas.map((b) => ({
+            title: b.title,
+            description: b.description,
+            imageQuery: `${b.tags[0] || ''} ${category || ''}`.trim() || b.title,
+            tags: b.tags,
+          }));
+
+    const usedUrls = new Set<string>();
+    const ideas = await Promise.all(
+      rawVisualIdeas.map(async (item, idx) => {
+        const webHits = await searchInternetImagesServer(item.imageQuery, 4);
+        const picked = webHits.find((h) => !usedUrls.has(h.imageUrl)) || webHits[0];
+        if (picked) usedUrls.add(picked.imageUrl);
+        const fallbackImg = baseIdeas[idx % baseIdeas.length]?.imageUrl || visualIdeasDatabase.general[0].imageUrl;
+        return {
+          id: `idea-${Date.now()}-${idx + 1}`,
+          title: item.title,
+          description: item.description,
+          imageUrl: picked?.imageUrl || fallbackImg,
+          ...(picked?.sourceUrl ? { sourceUrl: picked.sourceUrl } : {}),
+          ...(picked?.credit ? { credit: picked.credit } : {}),
+          searchQuery: picked?.queryUsed || item.imageQuery,
+          source: picked ? ('ai-web' as const) : ('curated' as const),
+          tags: item.tags,
+          createdAt: new Date().toISOString(),
+        };
+      }),
+    );
+
+    const normalizedMaterials = (Array.isArray(generatedData.materials) ? generatedData.materials : []).map((m: any, idx: number) => ({
+      ...m,
+      id: m?.id || `m-${idx + 1}`,
+      estimatedCost: trackCosts && Number.isFinite(Number(m?.estimatedCost)) ? Math.max(0, Number(m.estimatedCost)) : 0,
+      purchased: Boolean(m?.purchased),
     }));
 
     const finalProject = {
@@ -473,8 +612,21 @@ Do not wrap in backticks or markdown, return raw parseable JSON. Ensure at least
       tipsAndPitfalls: generatedData.tipsAndPitfalls || [],
       components: generatedData.components || generatedData.plants || [],
       plants: generatedData.components || generatedData.plants || [],
-      materials: generatedData.materials || [],
+      materials: normalizedMaterials,
       maintenanceTasks: generatedData.maintenanceTasks || [],
+      budgetConfig: {
+        budgetEnabled: trackCosts,
+        baseCurrency: 'USD',
+        displayCurrency: 'USD',
+        useAppCurrency: true,
+        customBudgetCap: null,
+        contingencyPct: 10,
+        warningThresholdPct: 85,
+        criticalThresholdPct: 100,
+        itemOverrunThresholdPct: 5,
+        customRates: {},
+        dismissedAlertKeys: [],
+      },
       citations,
       ideas
     };
@@ -484,7 +636,7 @@ Do not wrap in backticks or markdown, return raw parseable JSON. Ensure at least
       id: `log-${Date.now()}`,
       timestamp: new Date().toLocaleTimeString(),
       method: 'tools/call:generate_project_plan',
-      params: { name, category, location, timezone },
+      params: { name, category, location, timezone, includeBudget: trackCosts },
       result: { project_id: finalProject.id, citations_count: citations.length, components_count: finalProject.components.length }
     });
 
@@ -492,6 +644,136 @@ Do not wrap in backticks or markdown, return raw parseable JSON. Ensure at least
   } catch (err: any) {
     console.error('Project generation error:', err);
     return res.status(500).json({ error: err.message || 'Failed to generate project.' });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// API: AI Ideas & Internet Image Lookup (Cloud Gemini + Wikimedia Commons)
+// -----------------------------------------------------------------------------
+app.post('/api/project/ideas/generate', async (req: Request, res: Response) => {
+  try {
+    const project = req.body?.project;
+    const focusPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 600) : '';
+    const count = Math.min(4, Math.max(1, Number(req.body?.count) || 3));
+    const includeImages = req.body?.includeImages !== false;
+
+    if (!project || typeof project !== 'object' || !project.name) {
+      return res.status(400).json({ error: 'Valid project context is required.' });
+    }
+
+    const safeName = String(project.name).slice(0, 140);
+    const safeCategory = String(project.category || 'Custom Engineering').slice(0, 100);
+    const safeDesc = String(project.description || '').slice(0, 300);
+    const existingTitles = Array.isArray(project.ideas)
+      ? project.ideas.map((i: any) => String(i?.title || '')).filter(Boolean).slice(0, 15)
+      : [];
+
+    let proposed: Array<{ title: string; description: string; imageQuery: string; tags: string[] }> = [];
+    let source: 'gemini' | 'curated' = 'curated';
+
+    if (ai) {
+      try {
+        const ideaPrompt = `You are a creative architect, builder, and landscape designer suggesting practical design variations and visual reference ideas for this project:
+Project: "${safeName}"
+Category: "${safeCategory}"
+Context: "${safeDesc}"
+User request: "${focusPrompt || 'Suggest creative upgrades, styling variations, and practical layout features.'}"
+Already saved ideas (do not repeat): ${existingTitles.join(', ') || 'None'}
+
+Return ONLY valid JSON with EXACTLY ${count} ideas:
+{
+  "ideas": [
+    {
+      "title": "Concise practical idea title",
+      "description": "1-2 clear sentences explaining how this works and why it fits the project.",
+      "imageQuery": "2 concise photographic keywords (for searching real photos online, e.g. 'cedar pergola lights' or 'koi pond waterfall')",
+      "tags": ["Tag1", "Tag2", "Tag3"]
+    }
+  ]
+}
+No markdown fences.`;
+
+        const interaction = await Promise.race([
+          ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: ideaPrompt,
+            tools: [{ type: 'google_search' }],
+            store: false,
+          }),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Ideas generation timed out')), 20000)),
+        ]);
+
+        const text = interaction.output_text || '';
+        const match = text.match(/\{[\s\S]*\}/);
+        if (match) {
+          const parsed = JSON.parse(match[0]);
+          if (Array.isArray(parsed?.ideas) && parsed.ideas.length > 0) {
+            proposed = parsed.ideas.slice(0, count).map((it: any, idx: number) => ({
+              title: String(it?.title || `${safeName} Idea ${idx + 1}`).slice(0, 120),
+              description: String(it?.description || 'Practical design variation for your build.').slice(0, 320),
+              imageQuery: String(it?.imageQuery || focusPrompt || safeCategory).slice(0, 60),
+              tags: Array.isArray(it?.tags) ? it.tags.map(String).slice(0, 4) : [safeCategory],
+            }));
+            source = 'gemini';
+          }
+        }
+      } catch (err) {
+        console.warn('Gemini ideas generation fallback:', err);
+      }
+    }
+
+    if (proposed.length === 0) {
+      const topic = focusPrompt || safeCategory || safeName;
+      proposed = Array.from({ length: count }, (_, idx) => ({
+        title: `${safeName}: ${topic.slice(0, 36)} Concept ${idx + 1}`,
+        description: `Design variation focusing on ${topic} tailored for ${safeName}.`,
+        imageQuery: `${focusPrompt || safeCategory}`.slice(0, 60),
+        tags: [safeCategory, idx === 0 ? 'Concept' : idx === 1 ? 'Detail' : 'Layout'],
+      }));
+    }
+
+    const usedUrls = new Set<string>(
+      Array.isArray(project.ideas) ? project.ideas.map((i: any) => String(i?.imageUrl || '')).filter(Boolean) : [],
+    );
+
+    const enriched = await Promise.all(
+      proposed.map(async (item, idx) => {
+        if (!includeImages) {
+          return {
+            id: `idea_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+            title: item.title,
+            description: item.description,
+            imageUrl: '',
+            searchQuery: item.imageQuery,
+            source: 'curated' as const,
+            tags: item.tags,
+            createdAt: new Date().toISOString(),
+          };
+        }
+
+        const hits = await searchInternetImagesServer(item.imageQuery, 6);
+        const picked = hits.find((h) => !usedUrls.has(h.imageUrl)) || hits[idx % Math.max(1, hits.length)];
+        if (picked) usedUrls.add(picked.imageUrl);
+
+        return {
+          id: `idea_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          title: item.title,
+          description: item.description,
+          imageUrl: picked?.imageUrl || '',
+          ...(picked?.sourceUrl ? { sourceUrl: picked.sourceUrl } : {}),
+          ...(picked?.credit ? { credit: picked.credit } : {}),
+          searchQuery: picked?.queryUsed || item.imageQuery,
+          source: picked ? ('ai-web' as const) : ('curated' as const),
+          tags: item.tags,
+          createdAt: new Date().toISOString(),
+        };
+      }),
+    );
+
+    return res.json({ source, ideas: enriched });
+  } catch (err: any) {
+    console.error('Ideas generation error:', err);
+    return res.status(500).json({ error: err?.message || 'Failed to generate ideas and web images.' });
   }
 });
 
@@ -515,6 +797,7 @@ app.post('/api/project/refine', async (req: Request, res: Response) => {
     const safeCategory = String(project.category || 'Custom Engineering').slice(0, 100);
     const safeHemisphere = project.hemisphere === 'Southern' ? 'Southern' : 'Northern';
     const safeLocation = String(project.location || 'Local Climate').slice(0, 100);
+    const trackCosts = project.budgetConfig?.budgetEnabled !== false;
     const safeCurrency = typeof project.budgetConfig?.baseCurrency === 'string' ? project.budgetConfig.baseCurrency : 'USD';
 
     const existingComponents = Array.isArray(project.components)
@@ -535,7 +818,7 @@ Project: "${safeName}"
 Category: "${safeCategory}"
 Location: "${safeLocation}" (${safeHemisphere} Hemisphere)
 Focus mode: "${focus}"
-Currency for estimatedCost numbers: "${safeCurrency}"
+${trackCosts ? `Currency for estimatedCost numbers: "${safeCurrency}"` : 'Budgeting is OFF for this project: set estimatedCost to 0 on all materials and omit cost advice.'}
 User request: "${instruction}"
 
 Already present (DO NOT duplicate these items):
@@ -697,7 +980,10 @@ Do not wrap in markdown fences.`;
         item: String(m?.item || 'Additional Material').slice(0, 120),
         category: String(m?.category || 'Other').slice(0, 60),
         quantity: String(m?.quantity || '1 unit').slice(0, 40),
-        estimatedCost: Number.isFinite(Number(m?.estimatedCost)) && Number(m.estimatedCost) >= 0 ? Number(m.estimatedCost) : 0,
+        estimatedCost:
+          trackCosts && Number.isFinite(Number(m?.estimatedCost)) && Number(m.estimatedCost) >= 0
+            ? Number(m.estimatedCost)
+            : 0,
         supplierOrSource: typeof m?.supplierOrSource === 'string' ? m.supplierOrSource.slice(0, 80) : undefined,
       })).slice(0, 6),
       maintenanceTasks: cleanArray(refined.maintenanceTasks).map((t: any) => ({

@@ -9,6 +9,7 @@ import {
   ProjectLayout,
   ProjectTimeline,
   ProjectWorkPhoto,
+  ProjectIdea,
   ProjectRisk,
   ExpenseEntry,
   ProjectBudgetConfig,
@@ -266,7 +267,8 @@ function createTables(db: Database) {
       timeline_json TEXT,
       budget_config_json TEXT,
       work_photos_json TEXT,
-      risks_json TEXT
+      risks_json TEXT,
+      ideas_json TEXT
     );
 
     CREATE TABLE IF NOT EXISTS components (
@@ -369,6 +371,9 @@ function createTables(db: Database) {
   }
   if (!existingProjectCols.includes('risks_json')) {
     db.run(`ALTER TABLE projects ADD COLUMN risks_json TEXT;`);
+  }
+  if (!existingProjectCols.includes('ideas_json')) {
+    db.run(`ALTER TABLE projects ADD COLUMN ideas_json TEXT;`);
   }
 
   // Migrate existing SQLite databases that predate the expenses image columns
@@ -495,8 +500,8 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
       id, name, category, description, location, timezone, hemisphere,
       climate_zone, dimensions, environment_conditions, primary_medium, is_seasonal,
       created_at, updated_at, summary, construction_guide, tips_pitfalls,
-      layout_json, timeline_json, budget_config_json, work_photos_json, risks_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+      layout_json, timeline_json, budget_config_json, work_photos_json, risks_json, ideas_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
     [
       project.id,
       project.name,
@@ -520,6 +525,7 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
       project.budgetConfig ? JSON.stringify(normalizeBudgetConfig(project.budgetConfig)) : null,
       project.workPhotos && project.workPhotos.length > 0 ? JSON.stringify(project.workPhotos) : null,
       project.risks && project.risks.length > 0 ? JSON.stringify(project.risks) : null,
+      project.ideas && project.ideas.length > 0 ? JSON.stringify(project.ideas) : null,
     ]
   );
 
@@ -770,6 +776,7 @@ function readProjectsFromDbInstance(db: Database): Project[] {
     let budgetConfig: ProjectBudgetConfig | undefined;
     let workPhotos: ProjectWorkPhoto[] = [];
     let risks: ProjectRisk[] = [];
+    let ideas: ProjectIdea[] = [];
     try {
       constructionGuide = JSON.parse(projectObj.construction_guide || '[]');
       tipsAndPitfalls = JSON.parse(projectObj.tips_pitfalls || '[]');
@@ -801,6 +808,12 @@ function readProjectsFromDbInstance(db: Database): Project[] {
         const parsed = JSON.parse(projectObj.risks_json);
         if (Array.isArray(parsed)) {
           risks = parsed;
+        }
+      }
+      if (projectObj.ideas_json) {
+        const parsed = JSON.parse(projectObj.ideas_json);
+        if (Array.isArray(parsed)) {
+          ideas = parsed;
         }
       }
     } catch {
@@ -836,7 +849,7 @@ function readProjectsFromDbInstance(db: Database): Project[] {
       ...(budgetConfig ? { budgetConfig } : {}),
       ...(workPhotos.length > 0 ? { workPhotos } : {}),
       citations,
-      ideas: [],
+      ideas,
     });
   }
 

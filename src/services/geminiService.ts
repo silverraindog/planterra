@@ -1,5 +1,6 @@
 import {
   Project,
+  ProjectIdea,
   MCPToolDef,
   MCPLog,
   RigProviderStatus,
@@ -9,6 +10,7 @@ import {
 } from '../types/project';
 import { OllamaConfig, promptOllamaModel } from './ollamaService';
 import { fetchWeatherDirectOpenMeteo } from './clientWeatherService';
+import { deriveFallbackImageQuery, searchInternetImagesClient } from './webIdeasService';
 
 export interface GenerateProjectParams {
   name: string;
@@ -20,6 +22,7 @@ export interface GenerateProjectParams {
   dimensions: string;
   environmentConditions: string;
   primaryMedium: string;
+  includeBudget?: boolean;
 }
 
 const STANDALONE_BACKEND_MSG =
@@ -65,6 +68,7 @@ async function generateProjectViaOllama(
   params: GenerateProjectParams,
   ollamaConfig: OllamaConfig,
 ): Promise<Project> {
+  const trackCosts = params.includeBudget !== false;
   const prompt = `Create a structured engineering and project plan as pure valid JSON (no markdown commentary) with this exact shape:
 {
   "summary": "2-paragraph summary",
@@ -73,9 +77,11 @@ async function generateProjectViaOllama(
   "constructionGuide": ["Step 1: ...", "Step 2: ...", "Step 3: ...", "Step 4: ..."],
   "tipsAndPitfalls": ["Tip 1", "Pitfall 2", "Advice 3"],
   "components": [{ "name": "...", "type": "structural", "primaryWindowOrPhase": "...", "specifications": "...", "spacingOrQuantity": "...", "notes": "..." }],
-  "materials": [{ "item": "...", "category": "Hardware & Fasteners", "quantity": "...", "estimatedCost": 50 }],
-  "maintenanceTasks": [{ "title": "...", "season": "Spring", "frequency": "Annual", "instructions": "...", "priority": "Medium", "targetMonth": "April" }]
+  "materials": [{ "item": "...", "category": "Hardware & Fasteners", "quantity": "...", "estimatedCost": ${trackCosts ? 50 : 0} }],
+  "maintenanceTasks": [{ "title": "...", "season": "Spring", "frequency": "Annual", "instructions": "...", "priority": "Medium", "targetMonth": "April" }],
+  "visualIdeas": [{ "title": "Design idea", "description": "1-2 sentences", "imageQuery": "2 photographic keywords", "tags": ["Idea"] }]
 }
+${trackCosts ? '' : 'Cost tracking is disabled: set estimatedCost to 0 on all materials.'}
 
 Project Name: ${params.name}
 Category: ${params.category}
@@ -119,7 +125,7 @@ Primary Medium: ${params.primaryMedium}`;
         item: String(m?.item || `Material ${idx + 1}`),
         category: String(m?.category || 'Other'),
         quantity: String(m?.quantity || '1 unit'),
-        estimatedCost: Number.isFinite(Number(m?.estimatedCost)) ? Math.max(0, Number(m.estimatedCost)) : 0,
+        estimatedCost: trackCosts && Number.isFinite(Number(m?.estimatedCost)) ? Math.max(0, Number(m.estimatedCost)) : 0,
         purchased: false,
       }))
     : [];
@@ -149,6 +155,37 @@ Primary Medium: ${params.primaryMedium}`;
     ? parsed.tipsAndPitfalls.map((s: any) => String(s)).filter(Boolean)
     : [];
 
+  const rawIdeas: Array<{ title: string; description: string; imageQuery: string; tags: string[] }> =
+    Array.isArray(parsed.visualIdeas) && parsed.visualIdeas.length > 0
+      ? parsed.visualIdeas.slice(0, 3).map((vi: any, idx: number) => ({
+          title: String(vi?.title || `${params.name} Idea ${idx + 1}`),
+          description: String(vi?.description || 'Design concept generated with local Ollama.'),
+          imageQuery: String(vi?.imageQuery || deriveFallbackImageQuery(params.name, params.category)),
+          tags: Array.isArray(vi?.tags) ? vi.tags.map(String).slice(0, 4) : [params.category || 'Idea'],
+        }))
+      : [];
+
+  const ideas: ProjectIdea[] = [];
+  const usedUrls = new Set<string>();
+  for (let i = 0; i < rawIdeas.length; i++) {
+    const item = rawIdeas[i];
+    const webHits = await searchInternetImagesClient(item.imageQuery, 4).catch(() => []);
+    const picked = webHits.find((h) => !usedUrls.has(h.imageUrl)) || webHits[0];
+    if (picked) usedUrls.add(picked.imageUrl);
+    ideas.push({
+      id: `idea_${Date.now()}_${i + 1}`,
+      title: item.title,
+      description: item.description,
+      imageUrl: picked?.imageUrl || '',
+      ...(picked?.sourceUrl ? { sourceUrl: picked.sourceUrl } : {}),
+      ...(picked?.credit ? { credit: picked.credit } : {}),
+      searchQuery: picked?.queryUsed || item.imageQuery,
+      source: picked ? 'ai-web' : 'curated',
+      tags: item.tags,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
   const project: Project = {
     id: `proj_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     name: params.name,
@@ -172,8 +209,8 @@ Primary Medium: ${params.primaryMedium}`;
     materials,
     maintenanceTasks,
     citations: [],
-    ideas: [],
-    budgetConfig: createDefaultBudgetConfig(),
+    ideas,
+    budgetConfig: createDefaultBudgetConfig(trackCosts),
     timeline: createDefaultTimeline({
       constructionGuide,
       components,
@@ -501,4 +538,155 @@ export async function refineProjectWithAI(
   throw new Error(
     `${STANDALONE_BACKEND_MSG} Switch AI Engine to Local Ollama (and configure an endpoint/model in Settings) to refine plans offline.`,
   );
+}
+
+export interface GenerateIdeasParams {
+  project: Project;
+  prompt?: string;
+  count?: number;
+  includeImages?: boolean;
+}
+
+async function generateIdeasViaOllama(
+  params: GenerateIdeasParams,
+  ollamaConfig: OllamaConfig,
+): Promise<{ source: 'ollama'; ideas: ProjectIdea[] }> {
+  const count = Math.min(4, Math.max(1, params.count || 3));
+  const includeImages = params.includeImages !== false;
+  const focus = (params.prompt || '').trim() || 'Practical enhancements, styling concepts, and layout upgrades';
+
+  const prompt = `Suggest ${count} practical design ideas & visual inspiration concepts for this project as pure valid JSON:
+{
+  "ideas": [
+    {
+      "title": "Idea title",
+      "description": "1-2 sentences describing the feature and how it helps",
+      "imageQuery": "2 concise photographic keywords to search online",
+      "tags": ["Tag1", "Tag2"]
+    }
+  ]
+}
+Project: ${params.project.name} (${params.project.category})
+Focus: ${focus}`;
+
+  const result = await promptOllamaModel(
+    ollamaConfig.endpoint,
+    ollamaConfig.selectedModel,
+    prompt,
+    'You are PlanTerra, a creative design and engineering planner. Return valid JSON only.',
+  );
+  const parsed = extractJsonObject(result.text);
+  const rawList: any[] = Array.isArray(parsed?.ideas) ? parsed!.ideas.slice(0, count) : [];
+  if (rawList.length === 0) {
+    throw new Error(`Local Ollama model "${result.model}" did not return valid idea JSON.`);
+  }
+
+  const usedUrls = new Set((params.project.ideas || []).map((i) => i.imageUrl).filter(Boolean));
+  const ideas: ProjectIdea[] = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const it = rawList[i];
+    const query = String(it?.imageQuery || deriveFallbackImageQuery(params.project.name, params.project.category));
+    let pickedUrl = '';
+    let sourceUrl: string | undefined;
+    let credit: string | undefined;
+    let queryUsed = query;
+
+    if (includeImages) {
+      const hits = await searchInternetImagesClient(query, 5).catch(() => []);
+      const picked = hits.find((h) => !usedUrls.has(h.imageUrl)) || hits[0];
+      if (picked) {
+        usedUrls.add(picked.imageUrl);
+        pickedUrl = picked.imageUrl;
+        sourceUrl = picked.sourceUrl;
+        credit = picked.credit;
+        queryUsed = picked.queryUsed;
+      }
+    }
+
+    ideas.push({
+      id: `idea_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+      title: String(it?.title || `${params.project.name} Concept ${i + 1}`).slice(0, 120),
+      description: String(it?.description || 'Concept generated via local Ollama.').slice(0, 320),
+      imageUrl: pickedUrl,
+      ...(sourceUrl ? { sourceUrl } : {}),
+      ...(credit ? { credit } : {}),
+      searchQuery: queryUsed,
+      source: pickedUrl ? 'ai-web' : 'curated',
+      tags: Array.isArray(it?.tags) ? it.tags.map(String).slice(0, 4) : [params.project.category],
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  return { source: 'ollama', ideas };
+}
+
+export async function generateIdeasWithAI(
+  params: GenerateIdeasParams,
+  ollamaConfig?: OllamaConfig,
+): Promise<{ source: string; ideas: ProjectIdea[] }> {
+  if (ollamaConfig?.engine === 'ollama') {
+    if (!ollamaConfig.endpoint || !ollamaConfig.selectedModel) {
+      throw new Error('Local Ollama is selected. Configure your Ollama endpoint and model in Settings first.');
+    }
+    return await generateIdeasViaOllama(params, ollamaConfig);
+  }
+
+  let backendUnavailable = false;
+  try {
+    const res = await fetch('/api/project/ideas/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const parsed = await safeReadJson<{ source: string; ideas: ProjectIdea[]; error?: string }>(res);
+    if (parsed.isJson) {
+      if (!res.ok || !parsed.data || !Array.isArray(parsed.data.ideas)) {
+        throw new Error(parsed.data?.error || `Server responded with HTTP ${res.status}`);
+      }
+      return { source: parsed.data.source || 'gemini', ideas: parsed.data.ideas };
+    }
+    backendUnavailable = true;
+  } catch (err: unknown) {
+    if (err instanceof TypeError) {
+      backendUnavailable = true;
+    } else if (
+      err instanceof Error &&
+      /did not match the expected pattern|unexpected token/i.test(err.message)
+    ) {
+      backendUnavailable = true;
+    } else {
+      throw err;
+    }
+  }
+
+  if (backendUnavailable && ollamaConfig?.endpoint && ollamaConfig?.selectedModel) {
+    return await generateIdeasViaOllama(params, ollamaConfig);
+  }
+
+  // Standalone direct web image discovery fallback so users can still pull internet images without hosted backend
+  if (backendUnavailable) {
+    const count = Math.min(4, Math.max(1, params.count || 3));
+    const query =
+      (params.prompt || '').trim() ||
+      deriveFallbackImageQuery(params.project.name, params.project.category);
+    const hits = params.includeImages === false ? [] : await searchInternetImagesClient(query, count * 2);
+    const ideas: ProjectIdea[] = Array.from({ length: count }, (_, idx) => {
+      const hit = hits[idx];
+      return {
+        id: `idea_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        title: hit?.title || `${params.project.name} Reference ${idx + 1}`,
+        description: `Visual web reference pulled for "${query}" (${params.project.category}).`,
+        imageUrl: hit?.imageUrl || '',
+        ...(hit?.sourceUrl ? { sourceUrl: hit.sourceUrl } : {}),
+        ...(hit?.credit ? { credit: hit.credit } : {}),
+        searchQuery: hit?.queryUsed || query,
+        source: hit ? 'ai-web' : 'curated',
+        tags: query.split(/\s+/).filter(Boolean).slice(0, 3),
+        createdAt: new Date().toISOString(),
+      };
+    });
+    return { source: 'web-search', ideas };
+  }
+
+  throw new Error(`${STANDALONE_BACKEND_MSG} Configure Local Ollama or search web photos directly below.`);
 }

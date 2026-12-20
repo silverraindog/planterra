@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { Project, addDaysIso, createDefaultBudgetConfig, createDefaultTimeline, normalizeBudgetConfig, toLocalIsoDate } from './types/project';
+import { Project, ProjectIdea, addDaysIso, createDefaultBudgetConfig, createDefaultTimeline, normalizeBudgetConfig, toLocalIsoDate } from './types/project';
 import { Header } from './components/Header';
 import { ProjectTabs } from './components/ProjectTabs';
 import { NewProjectModal } from './components/NewProjectModal';
@@ -150,6 +150,7 @@ export default function App() {
   const [isPortfolioModalOpen, setIsPortfolioModalOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isRefineModalOpen, setIsRefineModalOpen] = useState(false);
+  const [refineInitialPrompt, setRefineInitialPrompt] = useState<string | undefined>(undefined);
   const [requestedTab, setRequestedTab] = useState<{ tab: JumpTab; nonce: number } | null>(null);
   const [settingsSection, setSettingsSection] = useState<'region' | 'ollama' | 'github'>('region');
   const [githubRepo, setGithubRepo] = useState<string>(() => loadGitHubRepo());
@@ -461,7 +462,7 @@ export default function App() {
   const handleCreateFromTemplate = useCallback(
     async (
       template: ProjectTemplateDefinition,
-      overrides: { location: string; timezone: string; hemisphere: 'Northern' | 'Southern' }
+      overrides: { location: string; timezone: string; hemisphere: 'Northern' | 'Southern'; includeBudget?: boolean }
     ) => {
       const created = instantiateProjectFromTemplate(template, overrides);
       await saveProjectToSQLite(created);
@@ -472,6 +473,13 @@ export default function App() {
     },
     [notify]
   );
+
+  const handleOpenRefineWithIdea = useCallback((idea: ProjectIdea) => {
+    setRefineInitialPrompt(
+      `Incorporate the idea "${idea.title}" into this project (${idea.description}). Suggest practical components, materials, construction steps, maintenance tasks, or risks to make it build-ready.`
+    );
+    setIsRefineModalOpen(true);
+  }, []);
 
   const handleDuplicateActiveProject = useCallback(async () => {
     if (!activeProject) return;
@@ -739,13 +747,18 @@ export default function App() {
             project={activeProject}
             theme={theme}
             resolvedRegion={resolvedRegion}
+            ollamaConfig={ollamaConfig}
             onUpdateProject={handleUpdateProject}
             onDeleteProject={handleDeleteProject}
             onOpenDriveModal={() => setIsDriveModalOpen(true)}
             onOpenRigModal={() => setIsRigModalOpen(true)}
             onOpenExportModal={() => setIsExportModalOpen(true)}
             onOpenSettingsModal={() => openSettingsTo('region')}
-            onOpenRefineModal={() => setIsRefineModalOpen(true)}
+            onOpenRefineModal={() => {
+              setRefineInitialPrompt(undefined);
+              setIsRefineModalOpen(true);
+            }}
+            onOpenRefineWithIdea={handleOpenRefineWithIdea}
             onDuplicateProject={handleDuplicateActiveProject}
             requestedTab={requestedTab}
             onNotify={notify}
@@ -981,7 +994,10 @@ export default function App() {
         onSelectProjectAndTab={handleSelectProjectAndTab}
         onOpenNewProject={() => setIsNewProjectOpen(true)}
         onDuplicateActive={handleDuplicateActiveProject}
-        onOpenRefine={() => setIsRefineModalOpen(true)}
+        onOpenRefine={() => {
+          setRefineInitialPrompt(undefined);
+          setIsRefineModalOpen(true);
+        }}
         onExportIcs={handleExportIcs}
         onOpenExportModal={() => setIsExportModalOpen(true)}
         onOpenPortfolio={() => setIsPortfolioModalOpen(true)}
@@ -995,7 +1011,10 @@ export default function App() {
       {activeProject && (
         <AIRefineModal
           isOpen={isRefineModalOpen}
-          onClose={() => setIsRefineModalOpen(false)}
+          onClose={() => {
+            setIsRefineModalOpen(false);
+            setRefineInitialPrompt(undefined);
+          }}
           project={activeProject}
           onApplyRefinement={handleApplyRefinement}
           ollamaConfig={ollamaConfig}
@@ -1004,6 +1023,7 @@ export default function App() {
             setIsRefineModalOpen(false);
             openSettingsTo('ollama');
           }}
+          initialInstruction={refineInitialPrompt}
         />
       )}
 

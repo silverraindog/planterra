@@ -13,9 +13,11 @@ import {
   ExchangeRateSnapshot,
   ExpenseEntry,
   ProjectBudgetConfig,
+  ProjectIdea,
   computeBudgetSummaryAndAlerts,
   getCurrencyMeta,
   getTaskStatus,
+  isBudgetEnabled,
   normalizeBudgetConfig,
   toLocalIsoDate,
 } from '../types/project';
@@ -27,7 +29,10 @@ import { ProjectGanttChart } from './ProjectGanttChart';
 import { BudgetExpenseTracker } from './BudgetExpenseTracker';
 import { WorkPhotosGallery } from './WorkPhotosGallery';
 import { RisksMilestonesPanel } from './RisksMilestonesPanel';
+import { IdeasAndImagesPanel } from './IdeasAndImagesPanel';
 import { ConfirmDialogOptions, ToastTone } from './FeedbackUI';
+import { OllamaConfig } from '../services/ollamaService';
+import { sanitizeIdeaImageUrl } from '../services/webIdeasService';
 import {
   fetchExchangeRates,
   formatMoney,
@@ -75,7 +80,8 @@ import {
   Edit3,
   X,
   Flag,
-  Sparkles
+  Sparkles,
+  Lightbulb
 } from 'lucide-react';
 import { executeRawQuery, exportDatabaseBinary, importDatabaseBinary } from '../services/sqliteService';
 import { callMCPMethod } from '../services/geminiService';
@@ -84,6 +90,7 @@ interface ProjectTabsProps {
   project: Project;
   theme?: 'dark' | 'light';
   resolvedRegion: ResolvedRegion;
+  ollamaConfig?: OllamaConfig;
   onUpdateProject: (updated: Project) => void;
   onDeleteProject: (id: string) => void;
   onOpenDriveModal: () => void;
@@ -91,8 +98,9 @@ interface ProjectTabsProps {
   onOpenExportModal?: () => void;
   onOpenSettingsModal?: () => void;
   onOpenRefineModal?: () => void;
+  onOpenRefineWithIdea?: (idea: ProjectIdea) => void;
   onDuplicateProject?: () => void;
-  requestedTab?: { tab: 'overview' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'; nonce: number } | null;
+  requestedTab?: { tab: 'overview' | 'ideas' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'; nonce: number } | null;
   onNotify?: (message: string, tone?: ToastTone, title?: string) => void;
   onConfirm?: (options: ConfirmDialogOptions) => Promise<boolean>;
 }
@@ -101,6 +109,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   project,
   theme = 'dark',
   resolvedRegion,
+  ollamaConfig,
   onUpdateProject,
   onDeleteProject,
   onOpenDriveModal,
@@ -108,22 +117,32 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   onOpenExportModal,
   onOpenSettingsModal,
   onOpenRefineModal,
+  onOpenRefineWithIdea,
   onDuplicateProject,
   requestedTab,
   onNotify,
   onConfirm,
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'ideas' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const trackCosts = isBudgetEnabled(project);
 
   useEffect(() => {
     if (requestedTab?.tab) {
-      setActiveTab(requestedTab.tab);
+      const targetTab = requestedTab.tab === 'budget' && !trackCosts ? 'overview' : requestedTab.tab;
+      setActiveTab(targetTab);
       requestAnimationFrame(() => {
-        tabRefs.current[requestedTab.tab]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        tabRefs.current[targetTab]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
       });
     }
-  }, [requestedTab]);
+  }, [requestedTab, trackCosts]);
+
+  useEffect(() => {
+    if (!trackCosts && activeTab === 'budget') {
+      setActiveTab('overview');
+    }
+  }, [trackCosts, activeTab]);
+
   const [weatherForecast, setWeatherForecast] = useState<WeatherForecast | null>(null);
   const [showEditProjectModal, setShowEditProjectModal] = useState(false);
   const [editProjectForm, setEditProjectForm] = useState({
@@ -138,6 +157,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
     environmentConditions: project.environmentConditions,
     primaryMedium: project.primaryMedium,
     isSeasonal: project.isSeasonal,
+    budgetEnabled: isBudgetEnabled(project),
     summary: project.summary,
   });
 
@@ -154,6 +174,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
       environmentConditions: project.environmentConditions,
       primaryMedium: project.primaryMedium,
       isSeasonal: project.isSeasonal,
+      budgetEnabled: isBudgetEnabled(project),
       summary: project.summary,
     });
   }, [project]);
@@ -189,6 +210,10 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
       environmentConditions: editProjectForm.environmentConditions.trim(),
       primaryMedium: editProjectForm.primaryMedium.trim(),
       isSeasonal: editProjectForm.isSeasonal,
+      budgetConfig: {
+        ...budgetConfig,
+        budgetEnabled: editProjectForm.budgetEnabled,
+      },
       summary: editProjectForm.summary.trim(),
       updatedAt: new Date().toISOString(),
     });
@@ -582,7 +607,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
       item: newMaterial.item,
       category: newMaterial.category || 'Other',
       quantity: newMaterial.quantity || '1',
-      estimatedCost: Number(newMaterial.estimatedCost) || 0,
+      estimatedCost: trackCosts ? Number(newMaterial.estimatedCost) || 0 : 0,
       purchased: false,
       supplierOrSource: newMaterial.supplierOrSource || ''
     };
@@ -1007,37 +1032,56 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('budget')}
-            className="flex items-center gap-2 text-stone-800 dark:text-stone-300 text-left rounded-lg -m-1 p-1 hover:bg-paper-200/60 dark:hover:bg-stone-800/60 transition-colors"
-            title="Open Budget & Expense Tracker"
-          >
-            <DollarSign className={`w-4 h-4 shrink-0 ${urgentBudgetAlertCount > 0 ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`} />
-            <div className="truncate">
-              <span className="text-stone-600 dark:text-stone-400 block text-[10px]">
-                {hasRecordedExpenses ? 'Actual / Planned Budget' : 'Bill of Materials'}
-                {urgentBudgetAlertCount > 0 && (
-                  <span className="text-rose-700 dark:text-rose-400 font-semibold">
-                    {' '}· {urgentBudgetAlertCount} {urgentBudgetAlertCount === 1 ? 'alert' : 'alerts'}
-                  </span>
-                )}
-              </span>
-              <span className="font-medium font-mono tabular-nums truncate">
-                {formatMoney(
-                  (hasRecordedExpenses ? budgetSummary.totalActualBase : purchasedCost) * effectiveDisplayRate,
-                  effectiveDisplayCurrency,
-                  { whole: true, locale: effectiveDisplayLocale }
-                )}{' '}
-                /{' '}
-                {formatMoney(
-                  (hasRecordedExpenses ? budgetSummary.effectiveBudgetBase : totalCost) * effectiveDisplayRate,
-                  effectiveDisplayCurrency,
-                  { whole: true, locale: effectiveDisplayLocale }
-                )}
-              </span>
-            </div>
-          </button>
+          {trackCosts ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab('budget')}
+              className="flex items-center gap-2 text-stone-800 dark:text-stone-300 text-left rounded-lg -m-1 p-1 hover:bg-paper-200/60 dark:hover:bg-stone-800/60 transition-colors"
+              title="Open Budget & Expense Tracker"
+            >
+              <DollarSign className={`w-4 h-4 shrink-0 ${urgentBudgetAlertCount > 0 ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`} />
+              <div className="truncate">
+                <span className="text-stone-600 dark:text-stone-400 block text-[10px]">
+                  {hasRecordedExpenses ? 'Actual / Planned Budget' : 'Bill of Materials'}
+                  {urgentBudgetAlertCount > 0 && (
+                    <span className="text-rose-700 dark:text-rose-400 font-semibold">
+                      {' '}· {urgentBudgetAlertCount} {urgentBudgetAlertCount === 1 ? 'alert' : 'alerts'}
+                    </span>
+                  )}
+                </span>
+                <span className="font-medium font-mono tabular-nums truncate">
+                  {formatMoney(
+                    (hasRecordedExpenses ? budgetSummary.totalActualBase : purchasedCost) * effectiveDisplayRate,
+                    effectiveDisplayCurrency,
+                    { whole: true, locale: effectiveDisplayLocale }
+                  )}{' '}
+                  /{' '}
+                  {formatMoney(
+                    (hasRecordedExpenses ? budgetSummary.effectiveBudgetBase : totalCost) * effectiveDisplayRate,
+                    effectiveDisplayCurrency,
+                    { whole: true, locale: effectiveDisplayLocale }
+                  )}
+                </span>
+              </div>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setActiveTab('tables')}
+              className="flex items-center gap-2 text-stone-800 dark:text-stone-300 text-left rounded-lg -m-1 p-1 hover:bg-paper-200/60 dark:hover:bg-stone-800/60 transition-colors"
+              title="Open Materials & Technical Inventory"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+              <div className="truncate">
+                <span className="text-stone-600 dark:text-stone-400 block text-[10px]">
+                  Materials Checklist
+                </span>
+                <span className="font-medium font-mono tabular-nums truncate">
+                  {purchasedMaterialCount} / {totalMaterialCount} acquired
+                </span>
+              </div>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1046,7 +1090,8 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
         role="tablist"
         aria-label="Project workspace sections"
         onKeyDown={(e) => {
-          const ids = ['overview', 'tables', 'budget', 'photos', 'layout', 'gantt', 'schedule', 'maintenance', 'risks', 'guide', 'sqlite', 'mcp', 'rig', 'tauri'] as const;
+          const allIds = ['overview', 'ideas', 'tables', 'budget', 'photos', 'layout', 'gantt', 'schedule', 'maintenance', 'risks', 'guide', 'sqlite', 'mcp', 'rig', 'tauri'] as const;
+          const ids = allIds.filter((id) => trackCosts || id !== 'budget');
           const idx = ids.indexOf(activeTab);
           let nextIdx = -1;
           if (e.key === 'ArrowRight') nextIdx = (idx + 1) % ids.length;
@@ -1066,26 +1111,34 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
       >
         {[
           { id: 'overview', label: 'Overview & Visuals', icon: FileText },
-          { id: 'tables', label: 'Tables & BOM', icon: Table, count: `${componentsList.length + project.materials.length}` },
           {
-            id: 'budget',
-            label: 'Budget & Expenses',
-            icon: Wallet,
-            count:
-              urgentBudgetAlertCount > 0
-                ? `${urgentBudgetAlertCount}!`
-                : hasRecordedExpenses
-                  ? `${Math.round(budgetSummary.spentPct)}%`
-                  : undefined,
-            alertTone: urgentBudgetAlertCount > 0,
+            id: 'ideas',
+            label: 'Ideas & Images',
+            icon: Lightbulb,
+            count: (project.ideas?.length || 0) > 0 ? `${project.ideas.length}` : undefined,
           },
+          { id: 'tables', label: 'Tables & BOM', icon: Table, count: `${componentsList.length + project.materials.length}` },
+          ...(trackCosts
+            ? [{
+                id: 'budget',
+                label: 'Budget & Expenses',
+                icon: Wallet,
+                count:
+                  urgentBudgetAlertCount > 0
+                    ? `${urgentBudgetAlertCount}!`
+                    : hasRecordedExpenses
+                      ? `${Math.round(budgetSummary.spentPct)}%`
+                      : undefined,
+                alertTone: urgentBudgetAlertCount > 0,
+              }]
+            : []),
           {
             id: 'photos',
             label: 'Work Photos',
             icon: Camera,
             count:
-              (project.workPhotos?.length || 0) + (project.expenses?.filter((e) => e.workPhotoUrl)?.length || 0) > 0
-                ? `${(project.workPhotos?.length || 0) + (project.expenses?.filter((e) => e.workPhotoUrl)?.length || 0)}`
+              (project.workPhotos?.length || 0) + (trackCosts ? project.expenses?.filter((e) => e.workPhotoUrl)?.length || 0 : 0) > 0
+                ? `${(project.workPhotos?.length || 0) + (trackCosts ? project.expenses?.filter((e) => e.workPhotoUrl)?.length || 0 : 0)}`
                 : undefined,
           },
           { id: 'layout', label: 'Layout Planner', icon: Grid2x2, count: layoutMarkerCount > 0 ? `${layoutMarkerCount}` : undefined },
@@ -1190,32 +1243,51 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
               <span className="text-[10px] text-stone-500 dark:text-stone-400">{completedTasks}/{totalTasks} complete</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('budget')}
-              className="p-3.5 rounded-2xl bg-paper-50 dark:bg-stone-850/90 border border-paper-300 dark:border-stone-800 hover:border-emerald-500/60 text-left transition-all shadow-xs"
-            >
-              <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-500 dark:text-stone-400 flex items-center gap-1">
-                <Wallet className={`w-3 h-3 ${urgentBudgetAlertCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`} />
-                Budget Used
-              </span>
-              <span className={`block mt-1 text-lg font-extrabold font-mono tabular-nums ${budgetSummary.spentPct > 100 ? 'text-rose-700 dark:text-rose-400' : 'text-stone-900 dark:text-stone-100'}`}>
-                {Math.round(hasRecordedExpenses ? budgetSummary.spentPct : percentPurchasedCost)}%
-              </span>
-              <span className="text-[10px] text-stone-500 dark:text-stone-400 truncate block">
-                {formatMoney(
-                  (hasRecordedExpenses ? budgetSummary.totalActualBase : purchasedCost) * effectiveDisplayRate,
-                  effectiveDisplayCurrency,
-                  { compact: true, locale: effectiveDisplayLocale }
-                )}{' '}
-                of{' '}
-                {formatMoney(
-                  (hasRecordedExpenses ? budgetSummary.effectiveBudgetBase : totalCost) * effectiveDisplayRate,
-                  effectiveDisplayCurrency,
-                  { compact: true, locale: effectiveDisplayLocale }
-                )}
-              </span>
-            </button>
+            {trackCosts ? (
+              <button
+                type="button"
+                onClick={() => setActiveTab('budget')}
+                className="p-3.5 rounded-2xl bg-paper-50 dark:bg-stone-850/90 border border-paper-300 dark:border-stone-800 hover:border-emerald-500/60 text-left transition-all shadow-xs"
+              >
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-500 dark:text-stone-400 flex items-center gap-1">
+                  <Wallet className={`w-3 h-3 ${urgentBudgetAlertCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`} />
+                  Budget Used
+                </span>
+                <span className={`block mt-1 text-lg font-extrabold font-mono tabular-nums ${budgetSummary.spentPct > 100 ? 'text-rose-700 dark:text-rose-400' : 'text-stone-900 dark:text-stone-100'}`}>
+                  {Math.round(hasRecordedExpenses ? budgetSummary.spentPct : percentPurchasedCost)}%
+                </span>
+                <span className="text-[10px] text-stone-500 dark:text-stone-400 truncate block">
+                  {formatMoney(
+                    (hasRecordedExpenses ? budgetSummary.totalActualBase : purchasedCost) * effectiveDisplayRate,
+                    effectiveDisplayCurrency,
+                    { compact: true, locale: effectiveDisplayLocale }
+                  )}{' '}
+                  of{' '}
+                  {formatMoney(
+                    (hasRecordedExpenses ? budgetSummary.effectiveBudgetBase : totalCost) * effectiveDisplayRate,
+                    effectiveDisplayCurrency,
+                    { compact: true, locale: effectiveDisplayLocale }
+                  )}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setActiveTab('ideas')}
+                className="p-3.5 rounded-2xl bg-paper-50 dark:bg-stone-850/90 border border-paper-300 dark:border-stone-800 hover:border-amber-500/60 text-left transition-all shadow-xs"
+              >
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-500 dark:text-stone-400 flex items-center gap-1">
+                  <Lightbulb className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                  Ideas &amp; Images
+                </span>
+                <span className="block mt-1 text-lg font-extrabold font-mono tabular-nums text-stone-900 dark:text-stone-100">
+                  {project.ideas?.length || 0}
+                </span>
+                <span className="text-[10px] text-stone-500 dark:text-stone-400 truncate block">
+                  Saved visual concepts
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1269,22 +1341,24 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             </div>
           </div>
 
-          <BudgetBreakdownChart
-            materials={project.materials}
-            theme={theme}
-            currencyCode={effectiveDisplayCurrency}
-            baseCurrency={budgetSummary.config.baseCurrency}
-            exchangeRate={effectiveDisplayRate}
-            locale={effectiveDisplayLocale}
-            regionLabel={activeRegionLabel}
-            isAutoCurrency={isAutoRegionCurrency}
-            targetCurrencyCode={desiredDisplayCurrency}
-            isLoadingRates={isLoadingRates}
-            onOpenSettings={onOpenSettingsModal}
-            compact
-            onAddMaterial={() => setShowAddMaterialModal(true)}
-            onViewAllMaterials={() => setActiveTab('budget')}
-          />
+          {trackCosts && (
+            <BudgetBreakdownChart
+              materials={project.materials}
+              theme={theme}
+              currencyCode={effectiveDisplayCurrency}
+              baseCurrency={budgetSummary.config.baseCurrency}
+              exchangeRate={effectiveDisplayRate}
+              locale={effectiveDisplayLocale}
+              regionLabel={activeRegionLabel}
+              isAutoCurrency={isAutoRegionCurrency}
+              targetCurrencyCode={desiredDisplayCurrency}
+              isLoadingRates={isLoadingRates}
+              onOpenSettings={onOpenSettingsModal}
+              compact
+              onAddMaterial={() => setShowAddMaterialModal(true)}
+              onViewAllMaterials={() => setActiveTab('budget')}
+            />
+          )}
 
           {/* Work-in-Progress Photos Strip on Overview */}
           {((project.workPhotos && project.workPhotos.length > 0) || (project.expenses && project.expenses.some((e) => e.workPhotoUrl))) && (
@@ -1347,52 +1421,94 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             </div>
           )}
 
-          {project.ideas && project.ideas.length > 0 && (
+          {project.ideas && project.ideas.length > 0 ? (
             <div>
-              <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap mb-3">
                 <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
                   <Tag className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                  Visual References & Technical Concepts
+                  Visual References &amp; Technical Concepts
                 </h2>
-                <span className="text-xs text-stone-600 dark:text-stone-400">{project.ideas.length} curated design references</span>
+                <div className="flex items-center gap-3">
+                  <span className="text-xs text-stone-600 dark:text-stone-400">
+                    {project.ideas.length} curated reference{project.ideas.length === 1 ? '' : 's'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('ideas')}
+                    className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                  >
+                    Open Ideas &amp; Images Studio →
+                  </button>
+                </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {project.ideas.map((idea) => (
-                  <div
-                    key={idea.id}
-                    className="group bg-paper-50 dark:bg-stone-850 border border-paper-300 dark:border-stone-800 rounded-2xl overflow-hidden shadow-sm dark:shadow-lg hover:border-emerald-500/60 dark:hover:border-emerald-500/40 transition-all"
-                  >
-                    <div className="relative h-48 overflow-hidden bg-paper-200 dark:bg-stone-900">
-                      <img
-                        src={idea.imageUrl}
-                        alt={idea.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                        loading="lazy"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
-                      <div className="absolute bottom-3 left-3 right-3 flex flex-wrap gap-1">
-                        {idea.tags.map((tag, tIdx) => (
-                          <span
-                            key={tIdx}
-                            className="text-[10px] bg-black/60 backdrop-blur-md px-2 py-0.5 rounded-full text-stone-200 border border-white/10"
-                          >
-                            {tag}
-                          </span>
-                        ))}
+                {project.ideas.slice(0, 6).map((idea) => {
+                  const safeImg = sanitizeIdeaImageUrl(idea.imageUrl);
+                  return (
+                    <div
+                      key={idea.id}
+                      onClick={() => setActiveTab('ideas')}
+                      className="group cursor-pointer bg-paper-50 dark:bg-stone-850 border border-paper-300 dark:border-stone-800 rounded-2xl overflow-hidden shadow-sm dark:shadow-lg hover:border-emerald-500/60 dark:hover:border-emerald-500/40 transition-all"
+                    >
+                      <div className="relative h-48 overflow-hidden bg-paper-200 dark:bg-stone-900">
+                        {safeImg ? (
+                          <img
+                            src={safeImg}
+                            alt={idea.title}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                            loading="lazy"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-emerald-500/10 via-teal-500/10 to-amber-500/10">
+                            <Lightbulb className="w-7 h-7 text-amber-600 dark:text-amber-400" />
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+                        <div className="absolute bottom-3 left-3 right-3 flex flex-wrap gap-1">
+                          {(idea.tags || []).slice(0, 4).map((tag, tIdx) => (
+                            <span
+                              key={tIdx}
+                              className="text-[10px] bg-black/60 backdrop-blur-md px-2 py-0.5 rounded-full text-stone-200 border border-white/10"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="p-4 space-y-1.5">
+                        <h3 className="font-bold text-stone-900 dark:text-stone-200 text-xs sm:text-sm group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors">
+                          {idea.title}
+                        </h3>
+                        <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed line-clamp-3">
+                          {idea.description}
+                        </p>
                       </div>
                     </div>
-                    <div className="p-4 space-y-1.5">
-                      <h3 className="font-bold text-stone-900 dark:text-stone-200 text-xs sm:text-sm group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors">
-                        {idea.title}
-                      </h3>
-                      <p className="text-xs text-stone-600 dark:text-stone-400 leading-relaxed">
-                        {idea.description}
-                      </p>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
+            </div>
+          ) : (
+            <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/60 flex items-center justify-center text-amber-700 dark:text-amber-400 shrink-0">
+                  <Lightbulb className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-stone-900 dark:text-stone-100">AI Ideas &amp; Web Image Studio</h3>
+                  <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5">
+                    Generate extra design ideas, pull real reference photos from the internet, or save your own inspiration links.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('ideas')}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+              >
+                Open Ideas &amp; Images Studio →
+              </button>
             </div>
           )}
 
@@ -1544,33 +1660,48 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           </div>
 
           {/* Visual Budget Breakdown Chart */}
-          <BudgetBreakdownChart
-            materials={project.materials}
-            theme={theme}
-            currencyCode={effectiveDisplayCurrency}
-            baseCurrency={budgetSummary.config.baseCurrency}
-            exchangeRate={effectiveDisplayRate}
-            locale={effectiveDisplayLocale}
-            regionLabel={activeRegionLabel}
-            isAutoCurrency={isAutoRegionCurrency}
-            targetCurrencyCode={desiredDisplayCurrency}
-            isLoadingRates={isLoadingRates}
-            onOpenSettings={onOpenSettingsModal}
-            selectedCategory={materialCategoryFilter}
-            onSelectCategory={setMaterialCategoryFilter}
-            onAddMaterial={() => setShowAddMaterialModal(true)}
-          />
+          {trackCosts && (
+            <BudgetBreakdownChart
+              materials={project.materials}
+              theme={theme}
+              currencyCode={effectiveDisplayCurrency}
+              baseCurrency={budgetSummary.config.baseCurrency}
+              exchangeRate={effectiveDisplayRate}
+              locale={effectiveDisplayLocale}
+              regionLabel={activeRegionLabel}
+              isAutoCurrency={isAutoRegionCurrency}
+              targetCurrencyCode={desiredDisplayCurrency}
+              isLoadingRates={isLoadingRates}
+              onOpenSettings={onOpenSettingsModal}
+              selectedCategory={materialCategoryFilter}
+              onSelectCategory={setMaterialCategoryFilter}
+              onAddMaterial={() => setShowAddMaterialModal(true)}
+            />
+          )}
 
           {/* Materials & Budget Table */}
           <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-5 sm:p-6 shadow-sm dark:shadow-md space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
-                  <span>Bill of Materials & Hardware ({filteredMaterials.length}{filteredMaterials.length !== project.materials.length ? ` of ${project.materials.length}` : ''})</span>
+                  <span>Bill of Materials &amp; Hardware ({filteredMaterials.length}{filteredMaterials.length !== project.materials.length ? ` of ${project.materials.length}` : ''})</span>
                 </h2>
-                <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5 tabular-nums">
-                  Total Budget: {formatMoney(totalCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })} • Acquired: {formatMoney(purchasedCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })}
-                </p>
+                {trackCosts ? (
+                  <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5 tabular-nums">
+                    Total Budget: {formatMoney(totalCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })} • Acquired: {formatMoney(purchasedCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })}
+                  </p>
+                ) : (
+                  <p className="text-xs text-stone-600 dark:text-stone-400 mt-0.5 flex items-center gap-2 flex-wrap">
+                    <span>{purchasedMaterialCount} of {totalMaterialCount} items acquired</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowEditProjectModal(true)}
+                      className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
+                    >
+                      Cost tracking off · Enable in Edit Details
+                    </button>
+                  </p>
+                )}
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
@@ -1594,7 +1725,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                   </span>
                 </span>
                 <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                  {percentPurchasedCount}% items · {percentPurchasedCost}% cost
+                  {percentPurchasedCount}% items{trackCosts ? ` · ${percentPurchasedCost}% cost` : ''}
                 </span>
               </div>
               <div className="w-full h-2 rounded-full bg-paper-200 dark:bg-stone-800 overflow-hidden">
@@ -1603,22 +1734,24 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                   style={{ width: `${percentPurchasedCount}%` }}
                 />
               </div>
-              <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-stone-600 dark:text-stone-400 tabular-nums pt-0.5">
-                <span>Pending spend: {formatMoney((totalCost - purchasedCost) * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })}</span>
-                <div className="flex items-center gap-3 flex-wrap">
-                  <span>Total estimate: {formatMoney(totalCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })}</span>
-                  {unloggedPurchasedMaterials.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleLogAllUnloggedPurchased}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
-                    >
-                      <DollarSign className="w-3 h-3" />
-                      <span>Log {unloggedPurchasedMaterials.length} Purchased</span>
-                    </button>
-                  )}
+              {trackCosts && (
+                <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-stone-600 dark:text-stone-400 tabular-nums pt-0.5">
+                  <span>Pending spend: {formatMoney((totalCost - purchasedCost) * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })}</span>
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <span>Total estimate: {formatMoney(totalCost * effectiveDisplayRate, effectiveDisplayCurrency, { whole: true, locale: effectiveDisplayLocale })}</span>
+                    {unloggedPurchasedMaterials.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleLogAllUnloggedPurchased}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+                      >
+                        <DollarSign className="w-3 h-3" />
+                        <span>Log {unloggedPurchasedMaterials.length} Purchased</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             {/* Filtering & Search Toolbar */}
@@ -1682,7 +1815,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                     <th className="py-2.5 px-3">Item Description</th>
                     <th className="py-2.5 px-3">Category</th>
                     <th className="py-2.5 px-3">Quantity</th>
-                    <th className="py-2.5 px-3">Est. Cost</th>
+                    {trackCosts && <th className="py-2.5 px-3">Est. Cost</th>}
                     <th className="py-2.5 px-3">Supplier / Store</th>
                     <th className="py-2.5 px-3 text-right">Action</th>
                   </tr>
@@ -1707,30 +1840,34 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                         </span>
                       </td>
                       <td className="py-3 px-3 font-mono">{mat.quantity}</td>
-                      <td className="py-3 px-3 font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400">
-                        {formatMoney((mat.estimatedCost || 0) * effectiveDisplayRate, effectiveDisplayCurrency, { locale: effectiveDisplayLocale })}
-                      </td>
+                      {trackCosts && (
+                        <td className="py-3 px-3 font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400">
+                          {formatMoney((mat.estimatedCost || 0) * effectiveDisplayRate, effectiveDisplayCurrency, { locale: effectiveDisplayLocale })}
+                        </td>
+                      )}
                       <td className="py-3 px-3 text-stone-600 dark:text-stone-400">{mat.supplierOrSource || 'Local Supply'}</td>
                       <td className="py-3 px-3 text-right">
                         <div className="inline-flex items-center gap-1.5 justify-end">
-                          {loggedMaterialIds.has(mat.id) ? (
-                            <span
-                              title="Already logged in Budget & Expenses"
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60"
-                            >
-                              <Check className="w-3 h-3" />
-                              <span>Logged</span>
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleLogMaterialAsExpense(mat)}
-                              title="Convert this material into an actual expense and mark purchased"
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-semibold bg-paper-100 hover:bg-emerald-50 dark:bg-stone-800 dark:hover:bg-emerald-950/50 text-stone-700 hover:text-emerald-800 dark:text-stone-300 dark:hover:text-emerald-300 border border-paper-300 dark:border-stone-700 transition-colors"
-                            >
-                              <DollarSign className="w-3 h-3" />
-                              <span>Log Expense</span>
-                            </button>
+                          {trackCosts && (
+                            loggedMaterialIds.has(mat.id) ? (
+                              <span
+                                title="Already logged in Budget & Expenses"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60"
+                              >
+                                <Check className="w-3 h-3" />
+                                <span>Logged</span>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleLogMaterialAsExpense(mat)}
+                                title="Convert this material into an actual expense and mark purchased"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-semibold bg-paper-100 hover:bg-emerald-50 dark:bg-stone-800 dark:hover:bg-emerald-950/50 text-stone-700 hover:text-emerald-800 dark:text-stone-300 dark:hover:text-emerald-300 border border-paper-300 dark:border-stone-700 transition-colors"
+                              >
+                                <DollarSign className="w-3 h-3" />
+                                <span>Log Expense</span>
+                              </button>
+                            )
                           )}
                           <button
                             type="button"
@@ -1746,7 +1883,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                   ))}
                   {filteredMaterials.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="py-6 text-center text-xs text-stone-600 dark:text-stone-400">
+                      <td colSpan={trackCosts ? 7 : 6} className="py-6 text-center text-xs text-stone-600 dark:text-stone-400">
                         {project.materials.length === 0
                           ? 'No materials added yet.'
                           : `No materials in "${materialCategoryFilter}".`}
@@ -1760,8 +1897,26 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
         </div>
       )}
 
+      {/* TAB: IDEAS & WEB IMAGES STUDIO */}
+      {activeTab === 'ideas' && (
+        <IdeasAndImagesPanel
+          key={project.id}
+          project={project}
+          ollamaConfig={ollamaConfig}
+          onUpdateIdeas={(updatedIdeas) => {
+            onUpdateProject({
+              ...project,
+              ideas: updatedIdeas,
+              updatedAt: new Date().toISOString(),
+            });
+          }}
+          onRefineWithIdea={onOpenRefineWithIdea}
+          onNotify={notify}
+        />
+      )}
+
       {/* TAB: DEDICATED BUDGET & EXPENSE TRACKING */}
-      {activeTab === 'budget' && (
+      {trackCosts && activeTab === 'budget' && (
         <BudgetExpenseTracker
           key={project.id}
           project={project}
@@ -2583,20 +2738,22 @@ let agent = AgentBuilder::new(model)
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">
-                    Estimated Cost ({budgetConfig.baseCurrency})
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={newMaterial.estimatedCost}
-                    onChange={(e) => setNewMaterial({ ...newMaterial, estimatedCost: Number(e.target.value) })}
-                    className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
+              <div className={trackCosts ? 'grid grid-cols-2 gap-2' : 'grid grid-cols-1 gap-2'}>
+                {trackCosts && (
+                  <div>
+                    <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">
+                      Estimated Cost ({budgetConfig.baseCurrency})
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={newMaterial.estimatedCost}
+                      onChange={(e) => setNewMaterial({ ...newMaterial, estimatedCost: Number(e.target.value) })}
+                      className="w-full px-3 py-1.5 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Supplier / Store</label>
@@ -2897,15 +3054,27 @@ let agent = AgentBuilder::new(model)
                 </div>
               </div>
 
-              <label className="inline-flex items-center gap-2 cursor-pointer text-stone-700 dark:text-stone-300">
-                <input
-                  type="checkbox"
-                  checked={editProjectForm.isSeasonal}
-                  onChange={(e) => setEditProjectForm((p) => ({ ...p, isSeasonal: e.target.checked }))}
-                  className="rounded border-stone-400 accent-emerald-600"
-                />
-                <span>Project has seasonal weather dependencies</span>
-              </label>
+              <div className="space-y-2">
+                <label className="flex items-center gap-2 cursor-pointer text-stone-700 dark:text-stone-300">
+                  <input
+                    type="checkbox"
+                    checked={editProjectForm.isSeasonal}
+                    onChange={(e) => setEditProjectForm((p) => ({ ...p, isSeasonal: e.target.checked }))}
+                    className="rounded border-stone-400 accent-emerald-600"
+                  />
+                  <span>Project has seasonal weather dependencies</span>
+                </label>
+
+                <label className="flex items-center gap-2 cursor-pointer text-stone-700 dark:text-stone-300">
+                  <input
+                    type="checkbox"
+                    checked={editProjectForm.budgetEnabled}
+                    onChange={(e) => setEditProjectForm((p) => ({ ...p, budgetEnabled: e.target.checked }))}
+                    className="rounded border-stone-400 accent-emerald-600"
+                  />
+                  <span>Include budget &amp; cost tracking (hiding preserves saved numbers if turned back on)</span>
+                </label>
+              </div>
 
               <div>
                 <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Executive Blueprint Summary</label>

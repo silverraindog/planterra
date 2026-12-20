@@ -493,6 +493,7 @@ export interface ProjectWorkPhoto {
 }
 
 export interface ProjectBudgetConfig {
+  budgetEnabled: boolean;
   baseCurrency: CurrencyCode;
   displayCurrency: CurrencyCode;
   useAppCurrency: boolean;
@@ -505,8 +506,9 @@ export interface ProjectBudgetConfig {
   dismissedAlertKeys?: string[];
 }
 
-export function createDefaultBudgetConfig(): ProjectBudgetConfig {
+export function createDefaultBudgetConfig(budgetEnabled = true): ProjectBudgetConfig {
   return {
+    budgetEnabled,
     baseCurrency: 'USD',
     displayCurrency: 'USD',
     useAppCurrency: true,
@@ -521,8 +523,9 @@ export function createDefaultBudgetConfig(): ProjectBudgetConfig {
 }
 
 export function normalizeBudgetConfig(raw?: Partial<ProjectBudgetConfig> | null): ProjectBudgetConfig {
-  const defaults = createDefaultBudgetConfig();
+  const defaults = createDefaultBudgetConfig(true);
   if (!raw || typeof raw !== 'object') return defaults;
+  const budgetEnabled = typeof raw.budgetEnabled === 'boolean' ? raw.budgetEnabled : true;
   const baseCurrency = isSupportedCurrency(raw.baseCurrency) ? raw.baseCurrency : defaults.baseCurrency;
   const displayCurrency = isSupportedCurrency(raw.displayCurrency) ? raw.displayCurrency : baseCurrency;
   const hasExplicitDifferentDisplay = isSupportedCurrency(raw.displayCurrency) && raw.displayCurrency !== baseCurrency;
@@ -555,6 +558,7 @@ export function normalizeBudgetConfig(raw?: Partial<ProjectBudgetConfig> | null)
     : [];
 
   return {
+    budgetEnabled,
     baseCurrency,
     displayCurrency,
     useAppCurrency,
@@ -566,6 +570,10 @@ export function normalizeBudgetConfig(raw?: Partial<ProjectBudgetConfig> | null)
     customRates,
     dismissedAlertKeys,
   };
+}
+
+export function isBudgetEnabled(project?: Pick<Project, 'budgetConfig'> | null): boolean {
+  return normalizeBudgetConfig(project?.budgetConfig).budgetEnabled;
 }
 
 export interface ExchangeRateSnapshot {
@@ -817,7 +825,12 @@ export interface ProjectIdea {
   title: string;
   description: string;
   imageUrl: string;
+  sourceUrl?: string;
+  credit?: string;
+  searchQuery?: string;
+  source?: 'ai-web' | 'user' | 'curated';
   tags: string[];
+  createdAt?: string;
 }
 
 export type RiskSeverity = 'Low' | 'Medium' | 'High' | 'Critical';

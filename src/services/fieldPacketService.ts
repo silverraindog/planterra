@@ -1,4 +1,4 @@
-import { MarkerColor, Project, ProjectLayout, normalizeBudgetConfig } from '../types/project';
+import { MarkerColor, Project, ProjectLayout, isBudgetEnabled, normalizeBudgetConfig } from '../types/project';
 import { ReportCurrencyContext } from './reportExportService';
 import { formatMoney } from './currencyService';
 
@@ -106,6 +106,7 @@ export function generateFieldPacketHtml(project: Project, currencyCtx?: ReportCu
   const locale = currencyCtx?.locale;
   const fmt = (amount: number) => formatMoney((Number(amount) || 0) * rate, currency, { locale });
 
+  const trackCosts = isBudgetEnabled(project);
   const totalEst = (project.materials || []).reduce((sum, m) => sum + (Number(m.estimatedCost) || 0), 0);
   const hasLayout = Boolean(project.layout && (project.layout.markers?.length || 0) > 0);
   const timelineItems = project.timeline?.items || [];
@@ -118,7 +119,7 @@ export function generateFieldPacketHtml(project: Project, currencyCtx?: ReportCu
         <td><strong>${escapeHtml(m.item)}</strong>${m.supplierOrSource ? `<div class="muted">${escapeHtml(m.supplierOrSource)}</div>` : ''}</td>
         <td>${escapeHtml(m.category)}</td>
         <td class="mono">${escapeHtml(m.quantity)}</td>
-        <td class="mono right">${escapeHtml(fmt(m.estimatedCost))}</td>
+        ${trackCosts ? `<td class="mono right">${escapeHtml(fmt(m.estimatedCost))}</td>` : ''}
       </tr>`,
     )
     .join('');
@@ -232,7 +233,11 @@ export function generateFieldPacketHtml(project: Project, currencyCtx?: ReportCu
   <div class="kpi-grid">
     <div class="kpi"><div class="label">Climate / Zone</div><div class="val">${escapeHtml(project.hardinessZoneOrClimate || 'Standard')}</div></div>
     <div class="kpi"><div class="label">BOM Items</div><div class="val">${(project.materials || []).length}</div></div>
-    <div class="kpi"><div class="label">Est. Materials</div><div class="val mono">${escapeHtml(fmt(totalEst))}</div></div>
+    ${
+      trackCosts
+        ? `<div class="kpi"><div class="label">Est. Materials</div><div class="val mono">${escapeHtml(fmt(totalEst))}</div></div>`
+        : `<div class="kpi"><div class="label">Components</div><div class="val">${(project.components || project.plants || []).length}</div></div>`
+    }
     <div class="kpi"><div class="label">Tasks / Risks</div><div class="val">${(project.maintenanceTasks || []).length} / ${(project.risks || []).length}</div></div>
   </div>
 
@@ -257,7 +262,7 @@ export function generateFieldPacketHtml(project: Project, currencyCtx?: ReportCu
     <h2>Bill of Materials Checklist</h2>
     ${
       bomRows
-        ? `<table><thead><tr><th class="check">Done</th><th>Material &amp; Supplier</th><th>Category</th><th>Qty</th><th class="right">Estimate</th></tr></thead><tbody>${bomRows}</tbody></table>`
+        ? `<table><thead><tr><th class="check">Done</th><th>Material &amp; Supplier</th><th>Category</th><th>Qty</th>${trackCosts ? '<th class="right">Estimate</th>' : ''}</tr></thead><tbody>${bomRows}</tbody></table>`
         : '<p class="muted">No materials listed yet.</p>'
     }
   </section>

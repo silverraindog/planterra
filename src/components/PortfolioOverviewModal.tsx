@@ -14,6 +14,7 @@ import {
   ExchangeRateSnapshot,
   computeBudgetSummaryAndAlerts,
   getTaskStatus,
+  isBudgetEnabled,
 } from '../types/project';
 import {
   fetchExchangeRates,
@@ -106,10 +107,11 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
         (r) => r.status !== 'Resolved' && (r.severity === 'High' || r.severity === 'Critical')
       ).length;
 
-      const hasExpenses = (project.expenses || []).length > 0;
-      const budgetAlerts = budget.activeAlerts.filter(
-        (a) => a.severity === 'critical' || a.severity === 'warning'
-      ).length;
+      const budgetEnabled = isBudgetEnabled(project);
+      const hasExpenses = budgetEnabled && (project.expenses || []).length > 0;
+      const budgetAlerts = budgetEnabled
+        ? budget.activeAlerts.filter((a) => a.severity === 'critical' || a.severity === 'warning').length
+        : 0;
 
       const timelineItems = project.timeline?.items || [];
       const timelineAvgProgress =
@@ -119,16 +121,17 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
 
       return {
         project,
+        budgetEnabled,
         baseCurrency,
         displayCurrency,
         convertedToTarget: Boolean(rateInfo),
-        plannedBase: budget.effectiveBudgetBase,
-        actualBase: budget.totalActualBase,
-        plannedDisplay: budget.effectiveBudgetBase * rate,
-        actualDisplay: budget.totalActualBase * rate,
-        plannedInTarget: rateInfo ? budget.effectiveBudgetBase * rateInfo.rate : null,
-        actualInTarget: rateInfo ? budget.totalActualBase * rateInfo.rate : null,
-        spentPct: budget.spentPct,
+        plannedBase: budgetEnabled ? budget.effectiveBudgetBase : 0,
+        actualBase: budgetEnabled ? budget.totalActualBase : 0,
+        plannedDisplay: budgetEnabled ? budget.effectiveBudgetBase * rate : 0,
+        actualDisplay: budgetEnabled ? budget.totalActualBase * rate : 0,
+        plannedInTarget: budgetEnabled && rateInfo ? budget.effectiveBudgetBase * rateInfo.rate : null,
+        actualInTarget: budgetEnabled && rateInfo ? budget.totalActualBase * rateInfo.rate : null,
+        spentPct: budgetEnabled ? budget.spentPct : 0,
         hasExpenses,
         readyComponents,
         totalComponents: components.length,
@@ -148,9 +151,10 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
   }, [projects, fxSnapshot, targetCurrency]);
 
   const totals = useMemo(() => {
-    const convertibleCount = rows.filter((r) => r.convertedToTarget).length;
-    const totalPlanned = rows.reduce((sum, r) => sum + (r.plannedInTarget ?? 0), 0);
-    const totalActual = rows.reduce((sum, r) => sum + (r.actualInTarget ?? 0), 0);
+    const budgetedRows = rows.filter((r) => r.budgetEnabled);
+    const convertibleCount = budgetedRows.filter((r) => r.convertedToTarget).length;
+    const totalPlanned = budgetedRows.reduce((sum, r) => sum + (r.plannedInTarget ?? 0), 0);
+    const totalActual = budgetedRows.reduce((sum, r) => sum + (r.actualInTarget ?? 0), 0);
     const totalMaterials = rows.reduce((sum, r) => sum + r.totalMaterials, 0);
     const acquiredMaterials = rows.reduce((sum, r) => sum + r.acquiredMaterials, 0);
     const totalTasks = rows.reduce((sum, r) => sum + r.totalTasks, 0);
@@ -158,8 +162,9 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
     const totalHighRisks = rows.reduce((sum, r) => sum + r.criticalHighRisks, 0);
     const totalOpenRisks = rows.reduce((sum, r) => sum + r.openRisks, 0);
     return {
+      budgetedCount: budgetedRows.length,
       convertibleCount,
-      allConverted: convertibleCount === rows.length,
+      allConverted: convertibleCount === budgetedRows.length,
       totalPlanned,
       totalActual,
       materialPct: totalMaterials > 0 ? Math.round((acquiredMaterials / totalMaterials) * 100) : 0,
@@ -227,25 +232,33 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
             <div className="p-4 rounded-xl bg-paper-100/80 dark:bg-stone-850 border border-paper-300 dark:border-stone-800">
               <span className="text-[11px] text-stone-500 dark:text-stone-400 block">Combined Planned Budget</span>
               <span className="text-xl font-extrabold font-mono tabular-nums text-stone-900 dark:text-stone-100 mt-1 block">
-                {totals.convertibleCount > 0
-                  ? formatMoney(totals.totalPlanned, targetCurrency, { whole: true, locale: resolvedRegion.locale })
-                  : '—'}
+                {totals.budgetedCount === 0
+                  ? 'No costing'
+                  : totals.convertibleCount > 0
+                    ? formatMoney(totals.totalPlanned, targetCurrency, { whole: true, locale: resolvedRegion.locale })
+                    : '—'}
               </span>
-              {!totals.allConverted && rows.length > 0 && (
+              {!totals.allConverted && totals.budgetedCount > 0 && (
                 <span className="text-[10px] text-amber-700 dark:text-amber-400">
-                  {totals.convertibleCount}/{rows.length} converted to {targetCurrency}
+                  {totals.convertibleCount}/{totals.budgetedCount} converted to {targetCurrency}
                 </span>
               )}
             </div>
             <div className="p-4 rounded-xl bg-paper-100/80 dark:bg-stone-850 border border-paper-300 dark:border-stone-800">
               <span className="text-[11px] text-stone-500 dark:text-stone-400 block">Combined Recorded Spend</span>
               <span className="text-xl font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1 block">
-                {totals.convertibleCount > 0
-                  ? formatMoney(totals.totalActual, targetCurrency, { whole: true, locale: resolvedRegion.locale })
-                  : '—'}
+                {totals.budgetedCount === 0
+                  ? 'No costing'
+                  : totals.convertibleCount > 0
+                    ? formatMoney(totals.totalActual, targetCurrency, { whole: true, locale: resolvedRegion.locale })
+                    : '—'}
               </span>
               <span className="text-[10px] text-stone-500 dark:text-stone-400 font-mono tabular-nums">
-                {totals.totalPlanned > 0 ? `${Math.round((totals.totalActual / totals.totalPlanned) * 100)}% of planned` : 'No budget set'}
+                {totals.budgetedCount === 0
+                  ? 'Optional cost tracking off'
+                  : totals.totalPlanned > 0
+                    ? `${Math.round((totals.totalActual / totals.totalPlanned) * 100)}% of planned`
+                    : 'No budget set'}
               </span>
             </div>
             <div className="p-4 rounded-xl bg-paper-100/80 dark:bg-stone-850 border border-paper-300 dark:border-stone-800">
@@ -334,25 +347,32 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
                     </div>
 
                     {/* Budget vs Spend */}
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-stone-600 dark:text-stone-400">
-                          {r.hasExpenses ? 'Actual Spend / Budget' : 'Planned Budget (no expenses yet)'}
-                        </span>
-                        <span className={`font-mono font-bold tabular-nums ${isOverBudget ? 'text-rose-700 dark:text-rose-400' : 'text-stone-900 dark:text-stone-100'}`}>
-                          {formatMoney(r.actualDisplay, r.displayCurrency, { whole: true, locale })} /{' '}
-                          {formatMoney(r.plannedDisplay, r.displayCurrency, { whole: true, locale })}
-                        </span>
+                    {r.budgetEnabled ? (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-stone-600 dark:text-stone-400">
+                            {r.hasExpenses ? 'Actual Spend / Budget' : 'Planned Budget (no expenses yet)'}
+                          </span>
+                          <span className={`font-mono font-bold tabular-nums ${isOverBudget ? 'text-rose-700 dark:text-rose-400' : 'text-stone-900 dark:text-stone-100'}`}>
+                            {formatMoney(r.actualDisplay, r.displayCurrency, { whole: true, locale })} /{' '}
+                            {formatMoney(r.plannedDisplay, r.displayCurrency, { whole: true, locale })}
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-paper-200 dark:bg-stone-800 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              isOverBudget ? 'bg-rose-500' : r.spentPct >= 85 ? 'bg-amber-500' : 'bg-emerald-500'
+                            }`}
+                            style={{ width: `${spendBarPct}%` }}
+                          />
+                        </div>
                       </div>
-                      <div className="h-2 rounded-full bg-paper-200 dark:bg-stone-800 overflow-hidden">
-                        <div
-                          className={`h-full rounded-full transition-all ${
-                            isOverBudget ? 'bg-rose-500' : r.spentPct >= 85 ? 'bg-amber-500' : 'bg-emerald-500'
-                          }`}
-                          style={{ width: `${spendBarPct}%` }}
-                        />
+                    ) : (
+                      <div className="flex items-center justify-between text-[11px] py-1 px-2.5 rounded-lg bg-paper-100/80 dark:bg-stone-800/70 text-stone-600 dark:text-stone-400">
+                        <span>Cost Tracking</span>
+                        <span className="font-medium">No costing (BOM &amp; schedule only)</span>
                       </div>
-                    </div>
+                    )}
 
                     {/* Progress Bars */}
                     <div className="grid grid-cols-3 gap-2.5 pt-1">
