@@ -628,16 +628,20 @@ jobs:
               const lower = file.toLowerCase();
               let newName = file;
 
-              if (lower.endsWith('.dmg') && (!file.includes(version) || file === 'PlanTerra.dmg')) {
+              if (lower.endsWith('.dmg')) {
                 newName = `planterra-${version}.dmg`;
-              } else if (lower.endsWith('.app.tar.gz') && (!file.includes(version) || file.startsWith('PlanTerra'))) {
+              } else if (lower.endsWith('.app.tar.gz')) {
                 newName = `planterra-${version}-universal.app.tar.gz`;
-              } else if (lower.endsWith('.exe') && (!file.includes(version) || file.startsWith('PlanTerra'))) {
+              } else if (lower.endsWith('.exe')) {
                 newName = `planterra-${version}-setup.exe`;
-              } else if (lower.endsWith('.msi') && (!file.includes(version) || file.startsWith('PlanTerra'))) {
+              } else if (lower.endsWith('.msi')) {
                 newName = `planterra-${version}-x64.msi`;
-              } else if (lower.endsWith('.appimage') && (!file.includes(version) || file.startsWith('PlanTerra'))) {
+              } else if (lower.endsWith('.appimage')) {
                 newName = `planterra-${version}.AppImage`;
+              } else if (lower.endsWith('.deb')) {
+                newName = `planterra_${version}_amd64.deb`;
+              } else if (lower.endsWith('.rpm')) {
+                newName = `planterra-${version}-1.x86_64.rpm`;
               }
 
               if (newName !== file) {
