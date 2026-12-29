@@ -2,6 +2,8 @@ import express, { Request, Response } from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 
@@ -774,6 +776,356 @@ No markdown fences.`;
   } catch (err: any) {
     console.error('Ideas generation error:', err);
     return res.status(500).json({ error: err?.message || 'Failed to generate ideas and web images.' });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// API: Web Research Fetcher (SSRF-Hardened) & 101 / SKILL.md Analyzer
+// -----------------------------------------------------------------------------
+const MAX_RESEARCH_FETCH_BYTES = 1_500_000;
+const MAX_RESEARCH_TEXT_CHARS = 18_000;
+const MAX_RESEARCH_REDIRECTS = 3;
+const BLOCKED_RESEARCH_HOSTS = new Set([
+  'localhost',
+  'metadata.google.internal',
+  'metadata.goog',
+  'instance-data',
+]);
+
+function isBlockedIpv4(ip: string): boolean {
+  const parts = ip.split('.').map((n) => Number.parseInt(n, 10));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true; // multicast & reserved
+  return false;
+}
+
+function isBlockedIpAddress(rawIp: string): boolean {
+  const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  const version = net.isIP(ip);
+  if (version === 4) return isBlockedIpv4(ip);
+  if (version === 6) {
+    if (ip === '::' || ip === '::1') return true;
+    if (ip.startsWith('fc') || ip.startsWith('fd')) return true; // ULA fc00::/7
+    if (/^fe[89ab]/.test(ip)) return true; // link-local fe80::/10
+    if (ip.startsWith('ff')) return true; // multicast
+    const mappedDotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(ip);
+    if (mappedDotted) return isBlockedIpv4(mappedDotted[1]);
+    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
+    if (mappedHex) {
+      const hi = Number.parseInt(mappedHex[1], 16);
+      const lo = Number.parseInt(mappedHex[2], 16);
+      return isBlockedIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+    }
+    return false;
+  }
+  return true;
+}
+
+async function validatePublicHttpUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('Enter a valid website URL starting with https:// or http://.');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Only http:// and https:// website URLs are supported.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('URLs containing embedded credentials are not allowed.');
+  }
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!hostname || BLOCKED_RESEARCH_HOSTS.has(hostname) || hostname.endsWith('.localhost') || hostname.endsWith('.local')) {
+    throw new Error('Private, loopback, and local network addresses are not permitted.');
+  }
+  if (net.isIP(hostname)) {
+    if (isBlockedIpAddress(hostname)) {
+      throw new Error('Private, loopback, and local IP addresses are not permitted.');
+    }
+    return parsed;
+  }
+  const resolved = await dns.lookup(hostname, { all: true, verbatim: true });
+  if (!resolved.length) {
+    throw new Error(`Could not resolve host "${hostname}".`);
+  }
+  for (const record of resolved) {
+    if (isBlockedIpAddress(record.address)) {
+      throw new Error('Target host resolves to a restricted private or local network address.');
+    }
+  }
+  return parsed;
+}
+
+function decodeBasicHtmlEntities(text: string): string {
+  return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ' ';
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ' ';
+    });
+}
+
+function extractReadableTextFromHtml(rawBody: string, contentType: string): { title: string; text: string } {
+  if (!contentType.includes('html')) {
+    const cleaned = rawBody.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_RESEARCH_TEXT_CHARS);
+    return { title: '', text: cleaned };
+  }
+
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(rawBody);
+  const title = titleMatch ? decodeBasicHtmlEntities(titleMatch[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, 180) : '';
+
+  const stripped = rawBody
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style|noscript|svg|canvas|template|iframe|nav|footer)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article|\/blockquote)\b[^>]*>/gi, '\n')
+    .replace(/<h([1-6])\b[^>]*>/gi, '\n\n## ')
+    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<[^>]+>/g, ' ');
+
+  const text = decodeBasicHtmlEntities(stripped)
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, MAX_RESEARCH_TEXT_CHARS);
+
+  return { title, text };
+}
+
+async function fetchPublicWebPageText(rawUrl: string): Promise<{
+  url: string;
+  finalUrl: string;
+  title: string;
+  text: string;
+  charCount: number;
+  fetchedAt: string;
+}> {
+  let currentUrl = await validatePublicHttpUrl(rawUrl);
+
+  for (let hop = 0; hop <= MAX_RESEARCH_REDIRECTS; hop++) {
+    const resp = await fetch(currentUrl.toString(), {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        'User-Agent': 'PlanTerra/0.1 (Reference Library Fetcher)',
+        Accept: 'text/html,application/xhtml+xml,text/plain,text/markdown;q=0.9,*/*;q=0.1',
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get('location');
+      if (!loc || hop >= MAX_RESEARCH_REDIRECTS) {
+        throw new Error('Too many redirects while fetching the website.');
+      }
+      const nextRaw = new URL(loc, currentUrl).toString();
+      currentUrl = await validatePublicHttpUrl(nextRaw);
+      continue;
+    }
+
+    if (!resp.ok) {
+      throw new Error(`Website responded with HTTP ${resp.status}. You can paste the article text manually instead.`);
+    }
+
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (
+      contentType &&
+      !contentType.includes('text/html') &&
+      !contentType.includes('text/plain') &&
+      !contentType.includes('text/markdown') &&
+      !contentType.includes('application/xhtml+xml')
+    ) {
+      throw new Error(`Unsupported content type (${contentType.split(';')[0]}). Fetch supports web pages and plain text/markdown.`);
+    }
+
+    const reader = resp.body?.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    if (reader) {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_RESEARCH_FETCH_BYTES) {
+            const remaining = MAX_RESEARCH_FETCH_BYTES - (totalBytes - value.byteLength);
+            if (remaining > 0) chunks.push(value.subarray(0, remaining));
+            await reader.cancel().catch(() => {});
+            break;
+          }
+          chunks.push(value);
+        }
+      }
+    }
+    const merged = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+    const rawBody = merged.toString('utf8');
+    const extracted = extractReadableTextFromHtml(rawBody, contentType || 'text/html');
+    if (!extracted.text || extracted.text.length < 20) {
+      throw new Error('Could not extract readable text from that page (it may require JavaScript). Paste the text manually instead.');
+    }
+
+    return {
+      url: rawUrl.trim(),
+      finalUrl: currentUrl.toString(),
+      title: extracted.title || currentUrl.hostname,
+      text: extracted.text,
+      charCount: extracted.text.length,
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  throw new Error('Unable to fetch the requested website.');
+}
+
+app.post('/api/research/fetch', async (req: Request, res: Response) => {
+  try {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl) {
+      return res.status(400).json({ error: 'A website URL is required.' });
+    }
+    const page = await fetchPublicWebPageText(rawUrl);
+    return res.json(page);
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'Could not fetch website content.' });
+  }
+});
+
+app.post('/api/research/analyze', async (req: Request, res: Response) => {
+  try {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const pastedText = typeof req.body?.sourceText === 'string' ? req.body.sourceText.trim().slice(0, MAX_RESEARCH_TEXT_CHARS) : '';
+    const providedTitle = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 180) : '';
+    const tags = Array.isArray(req.body?.tags)
+      ? req.body.tags.map((t: unknown) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 12)
+      : [];
+    const criteria: string[] = Array.isArray(req.body?.criteria)
+      ? req.body.criteria.map((c: unknown) => String(c).trim().slice(0, 160)).filter(Boolean).slice(0, 10)
+      : ['What is it?', 'How does it work?', 'Prerequisites & setup', 'Step-by-step guide', 'Common mistakes & safety notes'];
+    const template = typeof req.body?.template === 'string' ? req.body.template.slice(0, 40) : 'howto-101';
+    const projectContext = typeof req.body?.projectContext === 'string' ? req.body.projectContext.trim().slice(0, 300) : '';
+
+    if (!rawUrl && !pastedText) {
+      return res.status(400).json({ error: 'Provide either a website URL or pasted reference text.' });
+    }
+
+    if (!ai) {
+      return res.status(503).json({
+        error: 'Cloud AI is not configured on this server. Switch AI Engine to Local Ollama in Settings or configure the server key.',
+      });
+    }
+
+    let sourceTitle = providedTitle;
+    let sourceText = pastedText;
+    let finalUrl = rawUrl;
+    if (rawUrl && !sourceText) {
+      const fetched = await fetchPublicWebPageText(rawUrl);
+      sourceText = fetched.text;
+      if (!sourceTitle) sourceTitle = fetched.title;
+      finalUrl = fetched.finalUrl;
+    }
+
+    const systemInstruction = `You are PlanTerra's technical research editor creating a structured, objective ${template === 'skill-md' ? 'SKILL.md playbook' : '101 reference guide'} from source text.
+Rules:
+- Stay strictly neutral, factual, and grounded in the source text and established evidence.
+- Clearly distinguish documented facts from opinions, folklore, creative fiction, or unverified claims. Never present supernatural, paranormal, or ritual claims as real-world factual instructions.
+- Organize every requested criterion as its own clear section with concise prose and actionable bullets where applicable.
+- Do not fabricate citations, specs, or URLs not present in the source.`;
+
+    const prompt = `Create a structured reference guide from the source below.
+
+Title hint: ${sourceTitle || 'Untitled Reference'}
+Source URL: ${finalUrl || 'Manual paste'}
+Tags: ${tags.join(', ') || 'None'}
+Project context: ${projectContext || 'General reference'}
+Required sections/criteria (address each one in order):
+${criteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}
+
+SOURCE TEXT:
+"""
+${sourceText.slice(0, 14_000)}
+"""`;
+
+    const interaction = await Promise.race([
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              overview: { type: 'string' },
+              sections: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    heading: { type: 'string' },
+                    content: { type: 'string' },
+                    bullets: { type: 'array', items: { type: 'string' } },
+                  },
+                  required: ['heading', 'content'],
+                },
+              },
+            },
+            required: ['title', 'overview', 'sections'],
+          },
+        },
+      }),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Research analysis timed out')), 30_000)),
+    ]);
+
+    const rawOutput = interaction.output_text?.trim() || '{}';
+    const parsed = JSON.parse(rawOutput) as {
+      title?: string;
+      overview?: string;
+      sections?: Array<{ heading?: string; content?: string; bullets?: string[] }>;
+    };
+
+    const cleanTitle = String(parsed?.title || sourceTitle || 'Research Guide').slice(0, 180);
+    const cleanOverview = String(parsed?.overview || '').slice(0, 1200);
+    const cleanSections = (Array.isArray(parsed?.sections) ? parsed.sections : []).slice(0, 12).map((s, idx) => ({
+      heading: String(s?.heading || criteria[idx] || `Section ${idx + 1}`).slice(0, 140),
+      content: String(s?.content || '').slice(0, 3000),
+      ...(Array.isArray(s?.bullets) && s.bullets.length > 0
+        ? { bullets: s.bullets.map((b) => String(b).slice(0, 400)).slice(0, 12) }
+        : {}),
+    }));
+
+    return res.json({
+      title: cleanTitle,
+      url: finalUrl,
+      overview: cleanOverview,
+      sections: cleanSections,
+      sourceExcerpt: sourceText.slice(0, 1600),
+      engineUsed: 'gemini',
+      modelUsed: 'gemini-helium',
+    });
+  } catch (err: any) {
+    console.error('Research analyze error:', err);
+    return res.status(500).json({ error: err?.message || 'Failed to analyze reference source.' });
   }
 });
 

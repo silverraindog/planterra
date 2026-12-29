@@ -25,11 +25,13 @@ import {
   ArrowRight,
   CornerDownLeft,
   Lightbulb,
+  BookOpen,
 } from 'lucide-react';
 
 export type JumpTab =
   | 'overview'
   | 'ideas'
+  | 'research'
   | 'tables'
   | 'budget'
   | 'photos'
@@ -46,7 +48,7 @@ export type JumpTab =
 
 interface SearchEntry {
   id: string;
-  group: 'Actions' | 'Projects' | 'Ideas & Visuals' | 'Components & Materials' | 'Tasks & Schedule' | 'Risks & Expenses';
+  group: 'Actions' | 'Projects' | 'Ideas & Visuals' | 'Research & Guides' | 'Components & Materials' | 'Tasks & Schedule' | 'Risks & Expenses';
   title: string;
   subtitle: string;
   keywords: string;
@@ -136,6 +138,16 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           icon: Lightbulb,
           badge: `${activeProject.ideas?.length || 0}`,
           onSelect: () => onSelectProjectAndTab(activeProject.id, 'ideas'),
+        },
+        {
+          id: 'act-research',
+          group: 'Actions',
+          title: 'Open Web Research & SKILL.md Library',
+          subtitle: `Fetch websites, tag references, and compile 101 guides for ${activeProject.name}`,
+          keywords: 'research website url wiki skill.md howto 101 guide tags ollama',
+          icon: BookOpen,
+          badge: `${activeProject.researchDocs?.length || 0}`,
+          onSelect: () => onSelectProjectAndTab(activeProject.id, 'research'),
         },
         {
           id: 'act-refine',
@@ -265,6 +277,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           icon: Lightbulb,
           badge: idea.imageUrl ? 'Photo' : 'Idea',
           onSelect: () => onSelectProjectAndTab(p.id, 'ideas'),
+        });
+      }
+
+      for (const doc of p.researchDocs || []) {
+        entries.push({
+          id: `res-${p.id}-${doc.id}`,
+          group: 'Research & Guides',
+          title: doc.title,
+          subtitle: `${p.name} · ${doc.url || 'Pasted reference'}`,
+          keywords: `${doc.title} ${doc.overview} ${doc.url} ${(doc.tags || []).join(' ')} ${p.name}`,
+          icon: BookOpen,
+          badge: doc.engineUsed === 'ollama' ? 'Ollama' : 'Guide',
+          onSelect: () => onSelectProjectAndTab(p.id, 'research'),
         });
       }
 

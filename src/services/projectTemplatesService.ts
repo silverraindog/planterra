@@ -489,6 +489,15 @@ export function duplicateProject(
     budgetConfig: source.budgetConfig ? { ...source.budgetConfig, dismissedAlertKeys: [] } : createDefaultBudgetConfig(),
     citations: (source.citations || []).map((c) => ({ ...c })),
     ideas: (source.ideas || []).map((i) => ({ ...i, tags: [...(i.tags || [])] })),
+    researchDocs: (source.researchDocs || []).map((doc) => ({
+      ...doc,
+      tags: [...(doc.tags || [])],
+      criteria: [...(doc.criteria || [])],
+      sections: (doc.sections || []).map((s) => ({
+        ...s,
+        ...(s.bullets ? { bullets: [...s.bullets] } : {}),
+      })),
+    })),
     workPhotos: resetProgress ? [] : (source.workPhotos || []).map((p) => ({ ...p })),
   };
 }

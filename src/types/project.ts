@@ -833,6 +833,32 @@ export interface ProjectIdea {
   createdAt?: string;
 }
 
+export type ResearchTemplatePreset = 'howto-101' | 'skill-md' | 'reference-brief' | 'custom';
+
+export interface ResearchSection {
+  heading: string;
+  content: string;
+  bullets?: string[];
+}
+
+export interface ResearchGuide {
+  id: string;
+  title: string;
+  url: string;
+  tags: string[];
+  criteria: string[];
+  template: ResearchTemplatePreset;
+  overview: string;
+  sections: ResearchSection[];
+  markdown: string;
+  sourceExcerpt?: string;
+  sourceType: 'url' | 'paste';
+  engineUsed: 'ollama' | 'gemini';
+  modelUsed?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type RiskSeverity = 'Low' | 'Medium' | 'High' | 'Critical';
 export type RiskStatus = 'Open' | 'Mitigating' | 'Resolved';
 
@@ -885,9 +911,10 @@ export interface Project {
   timeline?: ProjectTimeline;
   budgetConfig?: ProjectBudgetConfig;
   
-  // Citations & Ideas
+  // Citations, Ideas & Web Research Guides
   citations: Citation[];
   ideas: ProjectIdea[];
+  researchDocs?: ResearchGuide[];
 
   // Work & progress documentation photos
   workPhotos?: ProjectWorkPhoto[];

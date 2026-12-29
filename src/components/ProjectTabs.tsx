@@ -30,6 +30,7 @@ import { BudgetExpenseTracker } from './BudgetExpenseTracker';
 import { WorkPhotosGallery } from './WorkPhotosGallery';
 import { RisksMilestonesPanel } from './RisksMilestonesPanel';
 import { IdeasAndImagesPanel } from './IdeasAndImagesPanel';
+import { ResearchLibraryPanel } from './ResearchLibraryPanel';
 import { ConfirmDialogOptions, ToastTone } from './FeedbackUI';
 import { OllamaConfig } from '../services/ollamaService';
 import { sanitizeIdeaImageUrl } from '../services/webIdeasService';
@@ -81,7 +82,8 @@ import {
   X,
   Flag,
   Sparkles,
-  Lightbulb
+  Lightbulb,
+  BookOpen
 } from 'lucide-react';
 import { executeRawQuery, exportDatabaseBinary, importDatabaseBinary } from '../services/sqliteService';
 import { callMCPMethod } from '../services/geminiService';
@@ -100,7 +102,7 @@ interface ProjectTabsProps {
   onOpenRefineModal?: () => void;
   onOpenRefineWithIdea?: (idea: ProjectIdea) => void;
   onDuplicateProject?: () => void;
-  requestedTab?: { tab: 'overview' | 'ideas' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'; nonce: number } | null;
+  requestedTab?: { tab: 'overview' | 'ideas' | 'research' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'; nonce: number } | null;
   onNotify?: (message: string, tone?: ToastTone, title?: string) => void;
   onConfirm?: (options: ConfirmDialogOptions) => Promise<boolean>;
 }
@@ -123,7 +125,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   onNotify,
   onConfirm,
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'ideas' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'ideas' | 'research' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const trackCosts = isBudgetEnabled(project);
 
@@ -1090,7 +1092,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
         role="tablist"
         aria-label="Project workspace sections"
         onKeyDown={(e) => {
-          const allIds = ['overview', 'ideas', 'tables', 'budget', 'photos', 'layout', 'gantt', 'schedule', 'maintenance', 'risks', 'guide', 'sqlite', 'mcp', 'rig', 'tauri'] as const;
+          const allIds = ['overview', 'ideas', 'research', 'tables', 'budget', 'photos', 'layout', 'gantt', 'schedule', 'maintenance', 'risks', 'guide', 'sqlite', 'mcp', 'rig', 'tauri'] as const;
           const ids = allIds.filter((id) => trackCosts || id !== 'budget');
           const idx = ids.indexOf(activeTab);
           let nextIdx = -1;
@@ -1116,6 +1118,12 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             label: 'Ideas & Images',
             icon: Lightbulb,
             count: (project.ideas?.length || 0) > 0 ? `${project.ideas.length}` : undefined,
+          },
+          {
+            id: 'research',
+            label: 'Research & SKILL.md',
+            icon: BookOpen,
+            count: (project.researchDocs?.length || 0) > 0 ? `${project.researchDocs!.length}` : undefined,
           },
           { id: 'tables', label: 'Tables & BOM', icon: Table, count: `${componentsList.length + project.materials.length}` },
           ...(trackCosts
@@ -1911,6 +1919,31 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             });
           }}
           onRefineWithIdea={onOpenRefineWithIdea}
+          onNotify={notify}
+        />
+      )}
+
+      {/* TAB: WEB RESEARCH & SKILL.MD LIBRARY */}
+      {activeTab === 'research' && (
+        <ResearchLibraryPanel
+          key={project.id}
+          project={project}
+          ollamaConfig={ollamaConfig}
+          onUpdateResearchDocs={(updatedDocs) => {
+            onUpdateProject({
+              ...project,
+              researchDocs: updatedDocs,
+              updatedAt: new Date().toISOString(),
+            });
+          }}
+          onAddCitation={(citation) => {
+            onUpdateProject({
+              ...project,
+              citations: [...(project.citations || []), citation],
+              updatedAt: new Date().toISOString(),
+            });
+          }}
+          onOpenSettings={onOpenSettingsModal}
           onNotify={notify}
         />
       )}
