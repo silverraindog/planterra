@@ -1497,6 +1497,7 @@ export const ProjectGanttChart: React.FC<ProjectGanttChartProps> = ({
                         fill={item.progress >= 100 ? palette.fill : palette.track}
                         stroke={outlineColor}
                         strokeWidth={isSelected ? 2.25 : 1.75}
+                        className={`pt-milestone-marker ${item.progress >= 100 ? 'pt-milestone-marker-done' : ''}`}
                       />
                       <text
                         x={cx + r + 8}
@@ -1560,6 +1561,7 @@ export const ProjectGanttChart: React.FC<ProjectGanttChartProps> = ({
                             fill={palette.fill}
                             fillOpacity={isDark ? 0.24 : 0.16}
                             pointerEvents="none"
+                            className={isDragging ? undefined : 'pt-progress-svg-fill'}
                           />
                           <rect
                             x={barX + 1.5}
@@ -1569,6 +1571,7 @@ export const ProjectGanttChart: React.FC<ProjectGanttChartProps> = ({
                             rx={1.5}
                             fill={palette.fill}
                             pointerEvents="none"
+                            className={isDragging ? undefined : 'pt-progress-svg-fill'}
                           />
                         </>
                       )}

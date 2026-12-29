@@ -546,25 +546,45 @@ jobs:
             type=raw,value=${{ needs.prepare.outputs.image_tag }}
             type=raw,value=v${{ needs.prepare.outputs.image_tag }}
             type=sha,prefix=sha-,format=short
+            type=raw,value=edge,enable=${{ needs.prepare.outputs.is_rolling == 'true' }}
             type=raw,value=${{ github.ref_name }},enable=${{ needs.prepare.outputs.is_rolling == 'true' }}
             type=raw,value=latest,enable=${{ needs.prepare.outputs.is_prerelease != 'true' && needs.prepare.outputs.is_draft != 'true' }}
           labels: |
             org.opencontainers.image.title=PlanTerra
+            org.opencontainers.image.description=Multi-disciplinary project planner with local SQLite, Ollama research skills, MCP tools, and Tauri desktop packaging
+            org.opencontainers.image.licenses=MIT
             org.opencontainers.image.version=${{ needs.prepare.outputs.clean_version }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Build & Push Container Image
+        id: build_push
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
+          platforms: linux/amd64
           push: ${{ needs.prepare.outputs.is_draft != 'true' }}
           provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Verify Published GHCR Package Manifest
+        if: needs.prepare.outputs.is_draft != 'true'
+        env:
+          IMAGE_NAME: ${{ needs.prepare.outputs.image_name }}
+          IMAGE_TAG: ${{ needs.prepare.outputs.image_tag }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          echo "Verifying pushed image manifest: ${IMAGE_NAME}:${IMAGE_TAG}"
+          docker buildx imagetools inspect "${IMAGE_NAME}:${IMAGE_TAG}"
+          if [ "${IS_PRERELEASE}" != "true" ]; then
+            echo "Verifying latest tag: ${IMAGE_NAME}:latest"
+            docker buildx imagetools inspect "${IMAGE_NAME}:latest"
+          fi
 
   # ---------------------------------------------------------------------------
   # 5. Assemble Checksums & Publish GitHub Release (Single Race-Free Job)

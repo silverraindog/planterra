@@ -366,9 +366,22 @@ export const RisksMilestonesPanel: React.FC<RisksMilestonesPanelProps> = ({
                     <span>{item.endDate}</span>
                     <span>{item.progress}%</span>
                   </div>
-                  <div className="h-1.5 rounded-full bg-paper-200 dark:bg-stone-800 overflow-hidden">
+                  <div
+                    className="h-1.5 rounded-full bg-paper-200 dark:bg-stone-800 overflow-hidden"
+                    role="progressbar"
+                    aria-label={`${item.title} progress`}
+                    aria-valuenow={Math.min(100, Math.max(0, item.progress))}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
                     <div
-                      className="h-full rounded-full bg-emerald-500 transition-all"
+                      className={`h-full rounded-full pt-progress-fill ${
+                        item.progress >= 100
+                          ? 'bg-emerald-500 pt-progress-fill-complete'
+                          : activeRisks > 0
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500'
+                      }`}
                       style={{ width: `${Math.min(100, Math.max(0, item.progress))}%` }}
                     />
                   </div>
@@ -457,9 +470,9 @@ export const RisksMilestonesPanel: React.FC<RisksMilestonesPanelProps> = ({
               return (
                 <div
                   key={risk.id}
-                  className={`p-4 rounded-xl border transition-all bg-white dark:bg-stone-900 ${
+                  className={`p-4 rounded-xl border pt-task-card bg-white dark:bg-stone-900 ${
                     risk.status === 'Resolved'
-                      ? 'border-paper-300 dark:border-stone-800 opacity-80'
+                      ? 'border-paper-300 dark:border-stone-800 opacity-80 pt-task-card-done'
                       : 'border-paper-300 dark:border-stone-700/80 shadow-2xs'
                   }`}
                 >
@@ -473,7 +486,7 @@ export const RisksMilestonesPanel: React.FC<RisksMilestonesPanelProps> = ({
                           type="button"
                           onClick={() => handleCycleStatus(risk)}
                           title="Click to cycle status (Open → Mitigating → Resolved)"
-                          className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border cursor-pointer hover:opacity-85 transition-opacity ${STATUS_STYLES[risk.status]}`}
+                          className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border cursor-pointer hover:opacity-85 pt-check-btn ${STATUS_STYLES[risk.status]}`}
                         >
                           {risk.status}
                         </button>
@@ -494,7 +507,7 @@ export const RisksMilestonesPanel: React.FC<RisksMilestonesPanelProps> = ({
                         )}
                       </div>
 
-                      <h4 className={`text-sm font-bold text-stone-900 dark:text-stone-100 ${risk.status === 'Resolved' ? 'line-through decoration-stone-400' : ''}`}>
+                      <h4 className={`text-sm font-bold pt-task-title ${risk.status === 'Resolved' ? 'pt-task-title-done text-stone-500 dark:text-stone-400' : 'text-stone-900 dark:text-stone-100'}`}>
                         {risk.title}
                       </h4>
 

@@ -199,11 +199,15 @@ export const SQLiteModal: React.FC<SQLiteModalProps> = ({
                   SQLite Storage &amp; SQL Console
                 </h2>
                 <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                  {storageInfo?.backend === 'localstorage' ? 'localStorage Fallback' : 'IndexedDB Engine'}
+                  {storageInfo?.backend === 'tauri-disk'
+                    ? 'Native Disk Engine'
+                    : storageInfo?.backend === 'localstorage'
+                      ? 'localStorage Fallback'
+                      : 'IndexedDB Engine'}
                 </span>
               </div>
               <p className="text-xs text-stone-600 dark:text-stone-400">
-                Inspect tables, run SQL queries, check browser storage quota, and import/export `.sqlite` snapshots
+                Inspect tables, run SQL queries, check local storage quota, and import/export `.sqlite` snapshots
               </p>
             </div>
           </div>
@@ -225,7 +229,7 @@ export const SQLiteModal: React.FC<SQLiteModalProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold text-stone-800 dark:text-stone-200 flex items-center gap-1.5">
                   <HardDrive className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                  Database Size &amp; Browser Quota
+                  Database Size &amp; Storage Quota
                 </span>
                 <button
                   type="button"
@@ -243,7 +247,13 @@ export const SQLiteModal: React.FC<SQLiteModalProps> = ({
                     {formatBytes(storageInfo?.dbBytes)}
                   </span>
                   <span className="text-[11px] text-stone-500 dark:text-stone-400 ml-2">
-                    SQLite binary ({storageInfo?.backend === 'indexeddb' ? 'planterra_db / sqlite_store' : 'localStorage'})
+                    SQLite binary (
+                    {storageInfo?.backend === 'tauri-disk'
+                      ? storageInfo.diskPath || 'planterra.sqlite'
+                      : storageInfo?.backend === 'indexeddb'
+                        ? 'planterra_db / sqlite_store'
+                        : 'localStorage'}
+                    )
                   </span>
                 </div>
                 {storageInfo?.quotaBytes ? (
@@ -259,7 +269,9 @@ export const SQLiteModal: React.FC<SQLiteModalProps> = ({
                 />
               </div>
               <p className="text-[11px] text-stone-600 dark:text-stone-400">
-                IndexedDB stores the raw binary without base64 bloat, supporting large receipts and work progress photos beyond localStorage&apos;s ~5 MB cap.
+                {storageInfo?.backend === 'tauri-disk'
+                  ? 'Desktop builds write the SQLite database directly to disk in your OS application data directory for offline durability.'
+                  : "IndexedDB stores the raw binary without base64 bloat, supporting large receipts and work progress photos beyond localStorage's ~5 MB cap."}
               </p>
             </div>
 
@@ -300,7 +312,7 @@ export const SQLiteModal: React.FC<SQLiteModalProps> = ({
 
           {/* Table Row Counts */}
           {storageInfo && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               {[
                 { label: 'projects', count: storageInfo.tableCounts.projects },
                 { label: 'components', count: storageInfo.tableCounts.components },
@@ -308,6 +320,8 @@ export const SQLiteModal: React.FC<SQLiteModalProps> = ({
                 { label: 'maintenance_tasks', count: storageInfo.tableCounts.maintenance_tasks },
                 { label: 'expenses', count: storageInfo.tableCounts.expenses },
                 { label: 'citations', count: storageInfo.tableCounts.citations },
+                { label: 'global_skills', count: storageInfo.tableCounts.global_skills },
+                { label: 'instruction_profiles', count: storageInfo.tableCounts.instruction_profiles },
               ].map((t) => (
                 <button
                   key={t.label}

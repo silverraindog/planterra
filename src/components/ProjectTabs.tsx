@@ -14,6 +14,10 @@ import {
   ExpenseEntry,
   ProjectBudgetConfig,
   ProjectIdea,
+  ResearchGuide,
+  LocalInstructionProfile,
+  GanttItem,
+  createDefaultTimeline,
   computeBudgetSummaryAndAlerts,
   getCurrencyMeta,
   getTaskStatus,
@@ -31,9 +35,17 @@ import { WorkPhotosGallery } from './WorkPhotosGallery';
 import { RisksMilestonesPanel } from './RisksMilestonesPanel';
 import { IdeasAndImagesPanel } from './IdeasAndImagesPanel';
 import { ResearchLibraryPanel } from './ResearchLibraryPanel';
+import { ImplementationGuidePanel } from './ImplementationGuidePanel';
+import { DevConsolePanels } from './DevConsolePanels';
 import { ConfirmDialogOptions, ToastTone } from './FeedbackUI';
-import { OllamaConfig } from '../services/ollamaService';
+import { OllamaConfig, OllamaModelInfo } from '../services/ollamaService';
 import { sanitizeIdeaImageUrl } from '../services/webIdeasService';
+import {
+  deriveCompletedGuideStepsFromTimeline,
+  normalizeCompletedGuideSteps,
+  setAllGuideStepsWithTimeline,
+  toggleGuideStepWithTimeline,
+} from '../services/plannerToolsService';
 import {
   fetchExchangeRates,
   formatMoney,
@@ -62,10 +74,7 @@ import {
   Droplet,
   Compass,
   Tag,
-  AlertTriangle,
-  Play,
   Download,
-  Upload,
   Copy,
   Check,
   Search,
@@ -83,16 +92,29 @@ import {
   Flag,
   Sparkles,
   Lightbulb,
-  BookOpen
+  BookOpen,
+  ChevronDown,
+  Hammer,
+  Activity,
+  ShoppingCart,
 } from 'lucide-react';
-import { executeRawQuery, exportDatabaseBinary, importDatabaseBinary } from '../services/sqliteService';
-import { callMCPMethod } from '../services/geminiService';
 
 interface ProjectTabsProps {
   project: Project;
+  allProjects?: Project[];
+  globalSkills?: ResearchGuide[];
+  instructionProfiles?: LocalInstructionProfile[];
+  activeInstructionProfileId?: string;
+  onSaveInstructionProfiles?: (profiles: LocalInstructionProfile[], activeId: string) => void;
+  onToggleGlobalSkill?: (doc: ResearchGuide, share: boolean) => void;
+  onOpenRefineWithSkill?: (doc: ResearchGuide) => void;
   theme?: 'dark' | 'light';
   resolvedRegion: ResolvedRegion;
   ollamaConfig?: OllamaConfig;
+  ollamaModels?: OllamaModelInfo[];
+  onUpdateOllamaConfig?: (next: OllamaConfig) => void;
+  onUpdateOllamaModels?: (models: OllamaModelInfo[]) => void;
+  onOpenOllamaSettings?: () => void;
   onUpdateProject: (updated: Project) => void;
   onDeleteProject: (id: string) => void;
   onOpenDriveModal: () => void;
@@ -102,6 +124,7 @@ interface ProjectTabsProps {
   onOpenRefineModal?: () => void;
   onOpenRefineWithIdea?: (idea: ProjectIdea) => void;
   onDuplicateProject?: () => void;
+  onOpenShoppingList?: () => void;
   requestedTab?: { tab: 'overview' | 'ideas' | 'research' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'; nonce: number } | null;
   onNotify?: (message: string, tone?: ToastTone, title?: string) => void;
   onConfirm?: (options: ConfirmDialogOptions) => Promise<boolean>;
@@ -109,9 +132,20 @@ interface ProjectTabsProps {
 
 export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   project,
+  allProjects = [],
+  globalSkills = [],
+  instructionProfiles,
+  activeInstructionProfileId,
+  onSaveInstructionProfiles,
+  onToggleGlobalSkill,
+  onOpenRefineWithSkill,
   theme = 'dark',
   resolvedRegion,
   ollamaConfig,
+  ollamaModels,
+  onUpdateOllamaConfig,
+  onUpdateOllamaModels,
+  onOpenOllamaSettings,
   onUpdateProject,
   onDeleteProject,
   onOpenDriveModal,
@@ -121,12 +155,33 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   onOpenRefineModal,
   onOpenRefineWithIdea,
   onDuplicateProject,
+  onOpenShoppingList,
   requestedTab,
   onNotify,
   onConfirm,
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'ideas' | 'research' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
+  const [openPhaseMenu, setOpenPhaseMenu] = useState<'plan' | 'build' | 'track' | 'dev' | null>(null);
+  const phaseNavRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    if (!openPhaseMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (phaseNavRef.current && !phaseNavRef.current.contains(e.target as Node)) {
+        setOpenPhaseMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenPhaseMenu(null);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openPhaseMenu]);
   const trackCosts = isBudgetEnabled(project);
 
   useEffect(() => {
@@ -194,6 +249,106 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
       return true;
     },
     [onConfirm]
+  );
+
+  const handleAddStepsToTasks = useCallback(
+    (steps: string[], docTitle: string) => {
+      const cleanedSteps = steps.map((s) => s.trim()).filter(Boolean);
+      if (cleanedSteps.length === 0) return;
+      const existingTitles = new Set(
+        (project.maintenanceTasks || []).map((t) => t.title.trim().toLowerCase())
+      );
+      const added: MaintenanceTask[] = [];
+      cleanedSteps.forEach((step, idx) => {
+        const shortTitle = step.length > 80 ? `${step.slice(0, 77).trimEnd()}…` : step;
+        if (existingTitles.has(shortTitle.toLowerCase())) return;
+        existingTitles.add(shortTitle.toLowerCase());
+        added.push({
+          id: `task-skill-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          title: shortTitle,
+          season: 'Year-round',
+          frequency: 'Once',
+          instructions: step.length > 80 ? `${step}\n\n(From skill: ${docTitle})` : `From skill: ${docTitle}`,
+          completed: false,
+          status: 'todo',
+          priority: 'Medium',
+        });
+      });
+      if (added.length === 0) {
+        notify('All selected skill steps already exist as tasks.', 'info', 'No Duplicates Added');
+        return;
+      }
+      onUpdateProject({
+        ...project,
+        maintenanceTasks: [...(project.maintenanceTasks || []), ...added],
+        updatedAt: new Date().toISOString(),
+      });
+      notify(`Added ${added.length} task${added.length === 1 ? '' : 's'} from "${docTitle}".`, 'success', 'Tasks Created');
+    },
+    [project, onUpdateProject, notify]
+  );
+
+  const handleAddStepsToGuide = useCallback(
+    (steps: string[], docTitle: string) => {
+      const cleanedSteps = steps.map((s) => s.trim()).filter(Boolean);
+      if (cleanedSteps.length === 0) return;
+      const existing = new Set(
+        (project.constructionGuide || []).map((g) => g.replace(/^step\s*\d+:\s*/i, '').trim().toLowerCase())
+      );
+      const baseCount = (project.constructionGuide || []).length;
+      const added: string[] = [];
+      cleanedSteps.forEach((step) => {
+        const normalized = step.replace(/^step\s*\d+:\s*/i, '').trim();
+        if (!normalized || existing.has(normalized.toLowerCase())) return;
+        existing.add(normalized.toLowerCase());
+        added.push(`Step ${baseCount + added.length + 1}: ${normalized} [${docTitle}]`);
+      });
+      if (added.length === 0) {
+        notify('All selected steps are already in the implementation guide.', 'info', 'No Duplicates Added');
+        return;
+      }
+      onUpdateProject({
+        ...project,
+        constructionGuide: [...(project.constructionGuide || []), ...added],
+        updatedAt: new Date().toISOString(),
+      });
+      notify(`Appended ${added.length} step${added.length === 1 ? '' : 's'} to Implementation Guide.`, 'success', 'Guide Updated');
+    },
+    [project, onUpdateProject, notify]
+  );
+
+  const handleAddSkillMilestone = useCallback(
+    (doc: ResearchGuide) => {
+      const baseTimeline = project.timeline?.items?.length
+        ? project.timeline
+        : createDefaultTimeline(project);
+      const milestoneTitle = `Skill Review: ${doc.title}`.slice(0, 80);
+      if (baseTimeline.items.some((item) => item.title.toLowerCase() === milestoneTitle.toLowerCase())) {
+        notify(`Milestone "${milestoneTitle}" is already on the Gantt chart.`, 'info', 'Already Scheduled');
+        return;
+      }
+      const todayIso = toLocalIsoDate(new Date());
+      const newItem: GanttItem = {
+        id: `gi-skill-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: milestoneTitle,
+        kind: 'milestone',
+        startDate: todayIso,
+        endDate: todayIso,
+        progress: 0,
+        color: 'teal',
+        notes: doc.url ? `Source: ${doc.url}` : doc.overview,
+      };
+      onUpdateProject({
+        ...project,
+        timeline: {
+          ...baseTimeline,
+          items: [...baseTimeline.items, newItem],
+        },
+        updatedAt: new Date().toISOString(),
+      });
+      notify(`Added milestone "${milestoneTitle}" to Gantt chart.`, 'success', 'Milestone Added');
+    },
+    [project, onUpdateProject, notify]
   );
 
   const handleSaveProjectDetails = (e: React.FormEvent) => {
@@ -311,18 +466,6 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
     targetMonth: ''
   });
 
-  // SQL Console state
-  const [sqlQuery, setSqlQuery] = useState(`SELECT name, type, specifications FROM components WHERE project_id = '${project.id}';`);
-  const [sqlResults, setSqlResults] = useState<{ columns: string[]; values: any[][] }[] | null>(null);
-  const [sqlError, setSqlError] = useState<string | null>(null);
-
-  // MCP Playground state
-  const [mcpSelectedTool, setMcpSelectedTool] = useState('search_multi_engine');
-  const [mcpQueryInput, setMcpQueryInput] = useState('timber frame shed foundation or solar mppt sizing');
-  const [mcpToolResult, setMcpToolResult] = useState<any>(null);
-  const [isCallingMcp, setIsCallingMcp] = useState(false);
-  const [copiedConfig, setCopiedConfig] = useState(false);
-
   // Mutators
   const handleToggleComponent = (compId: string) => {
     const updated = componentsList.map(c => c.id === compId ? { ...c, isReadyOrInstalled: !c.isReadyOrInstalled } : c);
@@ -410,13 +553,24 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
         : { ...task, status: nextStatus, completed: nextStatus === 'completed' };
     });
 
+    const nextGuideSteps = deriveCompletedGuideStepsFromTimeline(project, timeline);
+
     onUpdateProject({
       ...project,
       components: nextComponents,
       plants: nextComponents,
       maintenanceTasks: nextTasks,
+      completedGuideSteps: nextGuideSteps,
       timeline,
     });
+  };
+
+  const handleToggleGuideStep = (stepIndex: number) => {
+    onUpdateProject(toggleGuideStepWithTimeline(project, stepIndex));
+  };
+
+  const handleSetAllGuideSteps = (completeAll: boolean) => {
+    onUpdateProject(setAllGuideStepsWithTimeline(project, completeAll));
   };
 
   const handleApplyWeatherLocation = (payload: { location: string; timezone: string; hemisphere: 'Northern' | 'Southern' }) => {
@@ -727,88 +881,6 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
     });
   };
 
-  // SQL execution
-  const handleRunSQL = async () => {
-    setSqlError(null);
-    try {
-      const res = await executeRawQuery(sqlQuery);
-      setSqlResults(res);
-    } catch (err: any) {
-      setSqlError(err.message || 'SQL execution failed');
-      setSqlResults(null);
-    }
-  };
-
-  const handleExportSQLiteFile = () => {
-    try {
-      const bytes = exportDatabaseBinary();
-      const blob = new Blob([bytes as any], { type: 'application/x-sqlite3' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `planterra_${project.name.replace(/\s+/g, '_').toLowerCase()}.sqlite`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err: any) {
-      notify(`Export error: ${err.message}`, 'error', 'SQLite Export Failed');
-    }
-  };
-
-  const handleImportSQLiteFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const buffer = reader.result as ArrayBuffer;
-        await importDatabaseBinary(new Uint8Array(buffer));
-        notify('SQLite database imported successfully. Reloading workspace...', 'success', 'Import Complete');
-        setTimeout(() => window.location.reload(), 650);
-      } catch (err: any) {
-        notify(`Import failed: ${err.message}`, 'error', 'SQLite Import Failed');
-      }
-    };
-    reader.readAsArrayBuffer(file);
-  };
-
-  const handleRunMcpTool = async () => {
-    setIsCallingMcp(true);
-    setMcpToolResult(null);
-    try {
-      const res = await callMCPMethod('tools/call', {
-        name: mcpSelectedTool,
-        arguments: {
-          query: mcpQueryInput,
-          location: mcpQueryInput || project.location,
-          category: project.category,
-          projectName: project.name,
-          projectCategory: project.category,
-          timezone: project.timezone
-        }
-      });
-      setMcpToolResult(res);
-    } catch (err: any) {
-      setMcpToolResult({ error: err.message });
-    } finally {
-      setIsCallingMcp(false);
-    }
-  };
-
-  const handleCopyConfig = () => {
-    const config = {
-      mcpServers: {
-        planterra: {
-          url: `${window.location.origin}/api/mcp/sse`,
-          transport: "sse"
-        }
-      }
-    };
-    navigator.clipboard.writeText(JSON.stringify(config, null, 2));
-    setCopiedConfig(true);
-    setTimeout(() => setCopiedConfig(false), 2000);
-  };
-
   const totalCost = project.materials.reduce((sum, m) => sum + (m.estimatedCost || 0), 0);
   const purchasedCost = project.materials.filter(m => m.purchased).reduce((sum, m) => sum + (m.estimatedCost || 0), 0);
   const totalMaterialCount = project.materials.length;
@@ -1087,119 +1159,302 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
         </div>
       </div>
 
-      {/* Navigation Tabs (Accessible keyboard navigation + smooth mobile snap scrolling) */}
-      <div
-        role="tablist"
-        aria-label="Project workspace sections"
-        onKeyDown={(e) => {
-          const allIds = ['overview', 'ideas', 'research', 'tables', 'budget', 'photos', 'layout', 'gantt', 'schedule', 'maintenance', 'risks', 'guide', 'sqlite', 'mcp', 'rig', 'tauri'] as const;
-          const ids = allIds.filter((id) => trackCosts || id !== 'budget');
-          const idx = ids.indexOf(activeTab);
-          let nextIdx = -1;
-          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % ids.length;
-          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + ids.length) % ids.length;
-          else if (e.key === 'Home') nextIdx = 0;
-          else if (e.key === 'End') nextIdx = ids.length - 1;
-          if (nextIdx >= 0) {
-            e.preventDefault();
-            const nextId = ids[nextIdx];
-            setActiveTab(nextId);
-            const btn = tabRefs.current[nextId];
-            btn?.focus();
-            btn?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-          }
-        }}
-        className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto snap-x snap-mandatory pb-1 scrollbar-none border-b border-paper-300 dark:border-stone-800 -mx-1 px-1"
-      >
-        {[
-          { id: 'overview', label: 'Overview & Visuals', icon: FileText },
-          {
+      {/* Navigation Phase Menus (Overview + Plan / Build / Track / Dev) */}
+      {(() => {
+        const photoCount =
+          (project.workPhotos?.length || 0) +
+          (trackCosts ? project.expenses?.filter((e) => e.workPhotoUrl)?.length || 0 : 0);
+        const tabItems: Record<
+          'ideas' | 'research' | 'layout' | 'tables' | 'guide' | 'gantt' | 'schedule' | 'budget' | 'maintenance' | 'photos' | 'risks' | 'sqlite' | 'mcp' | 'rig' | 'tauri',
+          { id: typeof activeTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }>; count?: string; alertTone?: boolean }
+        > = {
+          ideas: {
             id: 'ideas',
             label: 'Ideas & Images',
+            shortLabel: 'Ideas',
             icon: Lightbulb,
-            count: (project.ideas?.length || 0) > 0 ? `${project.ideas.length}` : undefined,
+            count: (project.ideas?.length || 0) > 0 ? `${project.ideas!.length}` : undefined,
           },
-          {
+          research: {
             id: 'research',
-            label: 'Research & SKILL.md',
+            label: 'Ollama Research & Skills',
+            shortLabel: 'Research & Skills',
             icon: BookOpen,
             count: (project.researchDocs?.length || 0) > 0 ? `${project.researchDocs!.length}` : undefined,
           },
-          { id: 'tables', label: 'Tables & BOM', icon: Table, count: `${componentsList.length + project.materials.length}` },
-          ...(trackCosts
-            ? [{
-                id: 'budget',
-                label: 'Budget & Expenses',
-                icon: Wallet,
-                count:
-                  urgentBudgetAlertCount > 0
-                    ? `${urgentBudgetAlertCount}!`
-                    : hasRecordedExpenses
-                      ? `${Math.round(budgetSummary.spentPct)}%`
-                      : undefined,
-                alertTone: urgentBudgetAlertCount > 0,
-              }]
-            : []),
-          {
-            id: 'photos',
-            label: 'Work Photos',
-            icon: Camera,
+          layout: {
+            id: 'layout',
+            label: 'Layout Planner',
+            shortLabel: 'Layout',
+            icon: Grid2x2,
+            count: layoutMarkerCount > 0 ? `${layoutMarkerCount}` : undefined,
+          },
+          tables: {
+            id: 'tables',
+            label: 'Tables & BOM',
+            shortLabel: 'Tables & BOM',
+            icon: Table,
+            count: `${componentsList.length + project.materials.length}`,
+          },
+          guide: {
+            id: 'guide',
+            label: 'Implementation Guide',
+            shortLabel: 'Guide',
+            icon: Wrench,
             count:
-              (project.workPhotos?.length || 0) + (trackCosts ? project.expenses?.filter((e) => e.workPhotoUrl)?.length || 0 : 0) > 0
-                ? `${(project.workPhotos?.length || 0) + (trackCosts ? project.expenses?.filter((e) => e.workPhotoUrl)?.length || 0 : 0)}`
+              project.constructionGuide.length > 0
+                ? `${normalizeCompletedGuideSteps(project.completedGuideSteps, project.constructionGuide.length).length}/${project.constructionGuide.length}`
                 : undefined,
           },
-          { id: 'layout', label: 'Layout Planner', icon: Grid2x2, count: layoutMarkerCount > 0 ? `${layoutMarkerCount}` : undefined },
-          { id: 'gantt', label: 'Gantt Chart', icon: GanttChartSquare, count: ganttItemCount > 0 ? `${ganttItemCount}` : undefined },
-          { id: 'schedule', label: 'Seasonal Schedule', icon: Calendar, count: `${componentsList.length}` },
-          { id: 'maintenance', label: 'Maintenance Tasks', icon: CheckSquare, count: `${tasksPercent}%` },
-          {
+          gantt: {
+            id: 'gantt',
+            label: 'Gantt Chart',
+            shortLabel: 'Gantt',
+            icon: GanttChartSquare,
+            count: ganttItemCount > 0 ? `${ganttItemCount}` : undefined,
+          },
+          schedule: {
+            id: 'schedule',
+            label: 'Seasonal Schedule',
+            shortLabel: 'Schedule',
+            icon: Calendar,
+            count: `${componentsList.length}`,
+          },
+          budget: {
+            id: 'budget',
+            label: 'Budget & Expenses',
+            shortLabel: 'Budget',
+            icon: Wallet,
+            count:
+              urgentBudgetAlertCount > 0
+                ? `${urgentBudgetAlertCount}!`
+                : hasRecordedExpenses
+                  ? `${Math.round(budgetSummary.spentPct)}%`
+                  : undefined,
+            alertTone: urgentBudgetAlertCount > 0,
+          },
+          maintenance: {
+            id: 'maintenance',
+            label: 'Maintenance Tasks',
+            shortLabel: 'Tasks',
+            icon: CheckSquare,
+            count: `${tasksPercent}%`,
+          },
+          photos: {
+            id: 'photos',
+            label: 'Work Photos',
+            shortLabel: 'Photos',
+            icon: Camera,
+            count: photoCount > 0 ? `${photoCount}` : undefined,
+          },
+          risks: {
             id: 'risks',
             label: 'Risks & Milestones',
+            shortLabel: 'Risks',
             icon: ShieldAlert,
             count: openRisksCount > 0 ? `${openRisksCount}` : undefined,
             alertTone: highCriticalRisksCount > 0,
           },
-          { id: 'guide', label: 'Implementation Guide', icon: Wrench },
-          { id: 'sqlite', label: 'SQLite Console', icon: Database },
-          { id: 'mcp', label: 'MCP Inspector', icon: Terminal },
-          { id: 'rig', label: 'Rig.rs Architecture', icon: Cpu },
-          { id: 'tauri', label: 'Tauri / Rust Hub', icon: Monitor },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              ref={(el) => { tabRefs.current[tab.id] = el; }}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              tabIndex={isActive ? 0 : -1}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`snap-start flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-2.5 rounded-t-xl text-xs font-semibold whitespace-nowrap transition-all border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${
-                isActive
-                  ? 'bg-paper-50 dark:bg-stone-800/80 text-emerald-700 dark:text-emerald-400 border-emerald-600 dark:border-emerald-500 shadow-sm'
-                  : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200 hover:bg-paper-200/70 dark:hover:bg-stone-850/50 border-transparent'
-              }`}
+          sqlite: { id: 'sqlite', label: 'SQLite Console', shortLabel: 'SQLite', icon: Database },
+          mcp: { id: 'mcp', label: 'MCP Inspector', shortLabel: 'MCP', icon: Terminal },
+          rig: { id: 'rig', label: 'Rig.rs Architecture', shortLabel: 'Rig.rs', icon: Cpu },
+          tauri: { id: 'tauri', label: 'Tauri / Rust Hub', shortLabel: 'Tauri', icon: Monitor },
+        };
+
+        const phases: Array<{
+          key: 'plan' | 'build' | 'track' | 'dev';
+          label: string;
+          icon: React.ComponentType<{ className?: string }>;
+          tabs: Array<typeof tabItems[keyof typeof tabItems]>;
+          alertCount: number;
+        }> = [
+          {
+            key: 'plan',
+            label: 'Plan',
+            icon: Compass,
+            tabs: [tabItems.ideas, tabItems.research, tabItems.layout],
+            alertCount: 0,
+          },
+          {
+            key: 'build',
+            label: 'Build',
+            icon: Hammer,
+            tabs: [tabItems.tables, tabItems.guide, tabItems.gantt, tabItems.schedule],
+            alertCount: 0,
+          },
+          {
+            key: 'track',
+            label: 'Track',
+            icon: Activity,
+            tabs: [
+              ...(trackCosts ? [tabItems.budget] : []),
+              tabItems.maintenance,
+              tabItems.photos,
+              tabItems.risks,
+            ],
+            alertCount: (trackCosts ? urgentBudgetAlertCount : 0) + highCriticalRisksCount,
+          },
+          {
+            key: 'dev',
+            label: 'Dev',
+            icon: Terminal,
+            tabs: [tabItems.sqlite, tabItems.mcp, tabItems.rig, tabItems.tauri],
+            alertCount: 0,
+          },
+        ];
+
+        const activePhase = phases.find((p) => p.tabs.some((t) => t.id === activeTab)) || null;
+        const activeTabMeta = activePhase?.tabs.find((t) => t.id === activeTab) || null;
+
+        return (
+          <div ref={phaseNavRef} className="space-y-2">
+            <div
+              role="tablist"
+              aria-label="Project workspace phases"
+              className="flex items-center gap-1.5 flex-wrap border-b border-paper-300 dark:border-stone-800 pb-1.5"
             >
-              <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-emerald-700 dark:text-emerald-400' : 'text-stone-500 dark:text-stone-400'}`} />
-              <span>{tab.label}</span>
-              {tab.count && (
-                <span className={`text-[10px] px-1.5 py-0.2 rounded-md tabular-nums ${
-                  'alertTone' in tab && tab.alertTone
-                    ? 'bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
-                    : isActive
-                      ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                      : 'bg-paper-200/80 dark:bg-stone-800 text-stone-700 dark:text-stone-400'
-                }`}>
-                  {tab.count}
+              <button
+                ref={(el) => { tabRefs.current['overview'] = el; }}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'overview'}
+                onClick={() => {
+                  setActiveTab('overview');
+                  setOpenPhaseMenu(null);
+                }}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                  activeTab === 'overview'
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                    : 'bg-paper-50 dark:bg-stone-850 text-stone-700 dark:text-stone-300 border-paper-300 dark:border-stone-800 hover:border-emerald-500/50 hover:text-stone-900 dark:hover:text-stone-100'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Overview</span>
+              </button>
+
+              {phases.map((phase) => {
+                const PhaseIcon = phase.icon;
+                const isPhaseActive = activePhase?.key === phase.key;
+                const isMenuOpen = openPhaseMenu === phase.key;
+                return (
+                  <div key={phase.key} className="relative">
+                    <button
+                      type="button"
+                      aria-haspopup="menu"
+                      aria-expanded={isMenuOpen}
+                      onClick={() => setOpenPhaseMenu((prev) => (prev === phase.key ? null : phase.key))}
+                      className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                        isPhaseActive
+                          ? 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 shadow-xs'
+                          : isMenuOpen
+                            ? 'bg-paper-200 dark:bg-stone-800 text-stone-900 dark:text-stone-100 border-paper-400 dark:border-stone-700'
+                            : 'bg-paper-50 dark:bg-stone-850 text-stone-700 dark:text-stone-300 border-paper-300 dark:border-stone-800 hover:border-emerald-500/50 hover:text-stone-900 dark:hover:text-stone-100'
+                      }`}
+                    >
+                      <PhaseIcon className={`w-3.5 h-3.5 ${isPhaseActive ? 'text-emerald-700 dark:text-emerald-400' : 'text-stone-500 dark:text-stone-400'}`} />
+                      <span>{phase.label}</span>
+                      {phase.alertCount > 0 && (
+                        <span className="text-[10px] px-1.5 py-0.2 rounded-md bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 tabular-nums">
+                          {phase.alertCount}!
+                        </span>
+                      )}
+                      {isPhaseActive && activeTabMeta && (
+                        <span className="hidden sm:inline text-[10px] font-medium text-emerald-700/80 dark:text-emerald-300/80">
+                          · {activeTabMeta.shortLabel}
+                        </span>
+                      )}
+                      <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isMenuOpen ? 'rotate-180' : ''}`} />
+                    </button>
+
+                    {isMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label={`${phase.label} sections`}
+                        className="absolute left-0 top-full mt-1.5 z-40 min-w-[230px] rounded-xl bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 shadow-xl p-1.5 space-y-0.5"
+                      >
+                        {phase.tabs.map((item) => {
+                          const ItemIcon = item.icon;
+                          const isSelected = activeTab === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              ref={(el) => { tabRefs.current[item.id] = el; }}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setActiveTab(item.id);
+                                setOpenPhaseMenu(null);
+                              }}
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-left transition-colors ${
+                                isSelected
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
+                                  : 'text-stone-700 dark:text-stone-300 hover:bg-paper-100 dark:hover:bg-stone-800'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <ItemIcon className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-emerald-700 dark:text-emerald-400' : 'text-stone-500 dark:text-stone-400'}`} />
+                                <span className="truncate">{item.label}</span>
+                              </span>
+                              {item.count && (
+                                <span className={`text-[10px] px-1.5 py-0.2 rounded-md tabular-nums shrink-0 ${
+                                  item.alertTone
+                                    ? 'bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
+                                    : isSelected
+                                      ? 'bg-emerald-100 dark:bg-emerald-900/70 text-emerald-800 dark:text-emerald-200'
+                                      : 'bg-paper-200/80 dark:bg-stone-800 text-stone-600 dark:text-stone-400'
+                                }`}>
+                                  {item.count}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Compact sibling sub-bar for 1-click switching inside the active phase */}
+            {activePhase && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-500 dark:text-stone-400 pr-1 shrink-0">
+                  {activePhase.label}:
                 </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+                {activePhase.tabs.map((item) => {
+                  const ItemIcon = item.icon;
+                  const isSelected = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.id)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors border ${
+                        isSelected
+                          ? 'bg-paper-50 dark:bg-stone-800 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700/80 shadow-xs'
+                          : 'text-stone-600 dark:text-stone-400 border-transparent hover:bg-paper-200/70 dark:hover:bg-stone-800/70 hover:text-stone-900 dark:hover:text-stone-200'
+                      }`}
+                    >
+                      <ItemIcon className="w-3 h-3" />
+                      <span>{item.shortLabel}</span>
+                      {item.count && (
+                        <span className={`text-[10px] px-1 rounded tabular-nums ${
+                          item.alertTone
+                            ? 'bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
+                            : 'bg-paper-200/80 dark:bg-stone-800 text-stone-600 dark:text-stone-400'
+                        }`}>
+                          {item.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* TAB 1: OVERVIEW & CITATIONS */}
       {activeTab === 'overview' && (
@@ -1629,11 +1884,12 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                         <td className="py-3 px-3">
                           <button
                             onClick={() => handleToggleComponent(comp.id)}
-                            className={`p-1 rounded-md transition-colors ${
+                            aria-label={comp.isReadyOrInstalled ? `Mark ${comp.name} not ready` : `Mark ${comp.name} ready`}
+                            className={`p-1 rounded-md pt-check-btn ${
                               comp.isReadyOrInstalled ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60' : 'text-stone-500 hover:text-stone-800 dark:hover:text-stone-300'
                             }`}
                           >
-                            <CheckCircle2 className="w-4 h-4" />
+                            <CheckCircle2 className={`w-4 h-4 ${comp.isReadyOrInstalled ? 'pt-check-pop' : ''}`} />
                           </button>
                         </td>
                         <td className="py-3 px-3 font-semibold text-stone-900 dark:text-stone-100">{comp.name}</td>
@@ -1713,6 +1969,16 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
+                {onOpenShoppingList && (
+                  <button
+                    type="button"
+                    onClick={onOpenShoppingList}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 border border-paper-300 dark:border-stone-700 rounded-lg text-xs font-medium transition-colors whitespace-nowrap"
+                  >
+                    <ShoppingCart className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    <span>Shopping List</span>
+                  </button>
+                )}
                 <button
                   onClick={() => setShowAddMaterialModal(true)}
                   className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shadow-xs"
@@ -1736,9 +2002,16 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                   {percentPurchasedCount}% items{trackCosts ? ` · ${percentPurchasedCost}% cost` : ''}
                 </span>
               </div>
-              <div className="w-full h-2 rounded-full bg-paper-200 dark:bg-stone-800 overflow-hidden">
+              <div
+                className="w-full h-2 rounded-full bg-paper-200 dark:bg-stone-800 overflow-hidden"
+                role="progressbar"
+                aria-label="Material acquisition progress"
+                aria-valuenow={percentPurchasedCount}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
                 <div
-                  className="h-full bg-emerald-600 dark:bg-emerald-500 transition-all duration-500 rounded-full"
+                  className={`h-full bg-emerald-600 dark:bg-emerald-500 rounded-full pt-progress-fill ${percentPurchasedCount >= 100 ? 'pt-progress-fill-complete' : ''}`}
                   style={{ width: `${percentPurchasedCount}%` }}
                 />
               </div>
@@ -1834,11 +2107,12 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                       <td className="py-3 px-3">
                         <button
                           onClick={() => handleToggleMaterial(mat.id)}
-                          className={`p-1 rounded-md transition-colors ${
+                          aria-label={mat.purchased ? `Mark ${mat.item} unpurchased` : `Mark ${mat.item} purchased`}
+                          className={`p-1 rounded-md pt-check-btn ${
                             mat.purchased ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60' : 'text-stone-500 hover:text-stone-800 dark:hover:text-stone-300'
                           }`}
                         >
-                          <CheckCircle2 className="w-4 h-4" />
+                          <CheckCircle2 className={`w-4 h-4 ${mat.purchased ? 'pt-check-pop' : ''}`} />
                         </button>
                       </td>
                       <td className="py-3 px-3 font-semibold text-stone-900 dark:text-stone-100">{mat.item}</td>
@@ -1923,12 +2197,25 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
         />
       )}
 
-      {/* TAB: WEB RESEARCH & SKILL.MD LIBRARY */}
+      {/* TAB: OLLAMA RESEARCH & SKILLS MANAGER */}
       {activeTab === 'research' && (
         <ResearchLibraryPanel
           key={project.id}
           project={project}
+          allProjects={allProjects}
+          globalSkills={globalSkills}
+          instructionProfiles={instructionProfiles}
+          activeInstructionProfileId={activeInstructionProfileId}
+          onSaveInstructionProfiles={onSaveInstructionProfiles}
+          onToggleGlobalSkill={onToggleGlobalSkill}
+          onAddStepsToTasks={handleAddStepsToTasks}
+          onAddStepsToGuide={handleAddStepsToGuide}
+          onAddSkillMilestone={handleAddSkillMilestone}
+          onUseSkillInRefine={onOpenRefineWithSkill}
           ollamaConfig={ollamaConfig}
+          ollamaModels={ollamaModels}
+          onUpdateOllamaConfig={onUpdateOllamaConfig}
+          onUpdateOllamaModels={onUpdateOllamaModels}
           onUpdateResearchDocs={(updatedDocs) => {
             onUpdateProject({
               ...project,
@@ -1943,7 +2230,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
               updatedAt: new Date().toISOString(),
             });
           }}
-          onOpenSettings={onOpenSettingsModal}
+          onOpenSettings={onOpenOllamaSettings || onOpenSettingsModal}
           onNotify={notify}
         />
       )}
@@ -1967,6 +2254,9 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           onChangeBaseCurrency={handleChangeBaseCurrency}
           onOpenAddMaterial={() => setShowAddMaterialModal(true)}
           onOpenSettings={onOpenSettingsModal}
+          ollamaConfig={ollamaConfig}
+          onOpenOllamaSettings={onOpenOllamaSettings || onOpenSettingsModal}
+          onNotify={notify}
         />
       )}
 
@@ -1976,6 +2266,9 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           key={project.id}
           project={project}
           theme={theme}
+          ollamaConfig={ollamaConfig}
+          onOpenOllamaSettings={onOpenOllamaSettings || onOpenSettingsModal}
+          onNotify={notify}
           onUpdateWorkPhotos={(updatedPhotos) => {
             onUpdateProject({
               ...project,
@@ -2190,9 +2483,16 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                         </span>
                       </div>
 
-                      <div className="w-full bg-paper-300/80 dark:bg-stone-800 h-1.5 rounded-full overflow-hidden mb-4">
+                      <div
+                        className="w-full bg-paper-300/80 dark:bg-stone-800 h-1.5 rounded-full overflow-hidden mb-4"
+                        role="progressbar"
+                        aria-label={`${season} protocol completion progress`}
+                        aria-valuenow={seasonPct}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                      >
                         <div
-                          className="bg-emerald-600 dark:bg-emerald-500 h-full transition-all duration-300"
+                          className={`bg-emerald-600 dark:bg-emerald-500 h-full rounded-full pt-progress-fill ${seasonPct >= 100 ? 'pt-progress-fill-complete' : ''}`}
                           style={{ width: `${seasonPct}%` }}
                         />
                       </div>
@@ -2206,9 +2506,9 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                           return (
                             <div
                               key={task.id}
-                              className={`p-3 rounded-xl border transition-all ${
+                              className={`p-3 rounded-xl border pt-task-card ${
                                 isCompleted
-                                  ? 'bg-paper-50/70 dark:bg-stone-900/40 border-paper-300/70 dark:border-stone-800/60 opacity-70 dark:opacity-60'
+                                  ? 'bg-paper-50/70 dark:bg-stone-900/40 border-paper-300/70 dark:border-stone-800/60 opacity-70 dark:opacity-60 pt-task-card-done'
                                   : isInProgress
                                     ? 'bg-white dark:bg-stone-900 border-amber-400 dark:border-amber-500/40 hover:border-amber-500 dark:hover:border-amber-400/60'
                                     : 'bg-white dark:bg-stone-900 border-paper-300 dark:border-stone-700/70 hover:border-emerald-500/60 dark:hover:border-emerald-500/40'
@@ -2219,19 +2519,20 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => handleToggleTask(task.id)}
-                                    className={`mt-0.5 p-0.5 rounded transition-colors ${
-                                      isCompleted ? 'text-emerald-700 dark:text-emerald-400' : 'text-stone-500 hover:text-stone-800 dark:hover:text-stone-300'
+                                    aria-label={isCompleted ? `Mark "${task.title}" incomplete` : `Mark "${task.title}" complete`}
+                                    className={`mt-0.5 p-0.5 rounded-full pt-check-btn ${
+                                      isCompleted ? 'text-emerald-700 dark:text-emerald-400' : 'text-stone-500 hover:text-emerald-600 dark:hover:text-emerald-400'
                                     }`}
                                   >
-                                    <CheckCircle2 className="w-4 h-4" />
+                                    <CheckCircle2 className={`w-4 h-4 ${isCompleted ? 'pt-check-pop' : ''}`} />
                                   </button>
                                   <div>
                                     <div className="flex items-center gap-2 flex-wrap">
-                                      <span className={`text-xs font-semibold ${isCompleted ? 'line-through text-stone-500 dark:text-stone-400' : 'text-stone-900 dark:text-stone-200'}`}>
+                                      <span className={`text-xs font-semibold pt-task-title ${isCompleted ? 'pt-task-title-done text-stone-500 dark:text-stone-400' : 'text-stone-900 dark:text-stone-200'}`}>
                                         {task.title}
                                       </span>
                                       {isInProgress && (
-                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800/70">
+                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800/70 transition-colors">
                                           In Progress
                                         </span>
                                       )}
@@ -2284,338 +2585,22 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
 
       {/* TAB 5: STEP-BY-STEP IMPLEMENTATION GUIDE */}
       {activeTab === 'guide' && (
-        <div className="space-y-6">
-          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-6 shadow-sm dark:shadow-md">
-            <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2 mb-4">
-              <Wrench className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              Phased Execution & Assembly Guide
-            </h2>
-            <div className="space-y-3">
-              {project.constructionGuide.map((step, idx) => (
-                <div key={idx} className="flex items-start gap-3 p-3.5 bg-white dark:bg-stone-800/70 border border-paper-300 dark:border-stone-750 rounded-xl">
-                  <div className="w-6 h-6 rounded-full bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5">
-                    {idx + 1}
-                  </div>
-                  <div className="text-xs sm:text-sm text-stone-800 dark:text-stone-200 leading-relaxed">
-                    {step}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-300 dark:border-amber-800/50 rounded-2xl p-6 shadow-sm dark:shadow-md">
-            <h2 className="text-base font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2 mb-3">
-              <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-amber-400" />
-              Technical Warnings & Pitfalls to Avoid
-            </h2>
-            <div className="space-y-2.5">
-              {project.tipsAndPitfalls.map((tip, idx) => (
-                <div key={idx} className="flex items-start gap-2.5 text-xs text-amber-950/90 dark:text-amber-100/90 leading-relaxed">
-                  <span className="text-amber-700 dark:text-amber-400 font-bold">•</span>
-                  <span>{tip}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+        <ImplementationGuidePanel
+          project={project}
+          onToggleStep={handleToggleGuideStep}
+          onSetAllSteps={handleSetAllGuideSteps}
+          onJumpToGantt={() => setActiveTab('gantt')}
+        />
       )}
 
-      {/* TAB 6: SQLITE CONSOLE */}
-      {activeTab === 'sqlite' && (
-        <div className="space-y-6">
-          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-6 shadow-sm dark:shadow-md">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-              <div>
-                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
-                  <Database className="w-4 h-4 text-amber-700 dark:text-amber-400" />
-                  Live SQLite Database Engine (WASM + Rusqlite)
-                </h2>
-                <p className="text-xs text-stone-600 dark:text-stone-400">
-                  Full relational SQLite storage running in-memory and synced to local binary file & Google Drive.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={handleExportSQLiteFile}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 border border-paper-300 dark:border-stone-700 rounded-lg text-xs font-medium transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
-                  Export .sqlite
-                </button>
-                <label className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 border border-paper-300 dark:border-stone-700 rounded-lg text-xs font-medium cursor-pointer transition-colors">
-                  <Upload className="w-3.5 h-3.5 text-sky-700 dark:text-sky-400" />
-                  <span>Import .sqlite</span>
-                  <input type="file" accept=".sqlite,.db" onChange={handleImportSQLiteFile} className="hidden" />
-                </label>
-              </div>
-            </div>
-
-            <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs text-stone-600 dark:text-stone-400 flex-wrap gap-1">
-                <span>SQL Query Editor</span>
-                <span className="font-mono text-[11px]">Tables: projects, components, materials, maintenance_tasks, citations</span>
-              </div>
-              <textarea
-                rows={3}
-                value={sqlQuery}
-                onChange={(e) => setSqlQuery(e.target.value)}
-                className="w-full font-mono text-xs p-3 bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-750 rounded-xl text-amber-900 dark:text-amber-300 focus:outline-none focus:border-amber-500 shadow-inner"
-              />
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    onClick={() => setSqlQuery(`SELECT * FROM projects WHERE id = '${project.id}';`)}
-                    className="text-[11px] text-stone-700 dark:text-stone-400 hover:text-stone-950 dark:hover:text-stone-200 bg-paper-200/80 hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-750 border border-paper-300 dark:border-transparent px-2 py-1 rounded transition-colors"
-                  >
-                    Select Project
-                  </button>
-                  <button
-                    onClick={() => setSqlQuery(`SELECT name, type, specifications FROM components WHERE project_id = '${project.id}';`)}
-                    className="text-[11px] text-stone-700 dark:text-stone-400 hover:text-stone-950 dark:hover:text-stone-200 bg-paper-200/80 hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-750 border border-paper-300 dark:border-transparent px-2 py-1 rounded transition-colors"
-                  >
-                    Select Components
-                  </button>
-                  <button
-                    onClick={() => setSqlQuery(`SELECT item, category, estimated_cost, purchased FROM materials WHERE project_id = '${project.id}';`)}
-                    className="text-[11px] text-stone-700 dark:text-stone-400 hover:text-stone-950 dark:hover:text-stone-200 bg-paper-200/80 hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-750 border border-paper-300 dark:border-transparent px-2 py-1 rounded transition-colors"
-                  >
-                    Select Materials
-                  </button>
-                </div>
-
-                <button
-                  onClick={handleRunSQL}
-                  className="flex items-center gap-1.5 px-4 py-1.5 bg-amber-500 hover:bg-amber-400 dark:bg-amber-600 dark:hover:bg-amber-500 text-stone-950 font-bold rounded-lg text-xs transition-colors"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  Execute Query
-                </button>
-              </div>
-            </div>
-
-            {sqlError && (
-              <div className="mt-4 p-3 bg-rose-50 dark:bg-rose-950/80 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-xs rounded-xl">
-                {sqlError}
-              </div>
-            )}
-
-            {sqlResults && sqlResults.length > 0 && (
-              <div className="mt-5 space-y-3">
-                <div className="text-xs font-semibold text-stone-700 dark:text-stone-300">
-                  Query Results ({sqlResults[0].values.length} rows):
-                </div>
-                <div className="overflow-x-auto border border-paper-300 dark:border-stone-800 rounded-xl bg-white dark:bg-stone-900">
-                  <table className="w-full text-left text-xs divide-y divide-paper-200 dark:divide-stone-800 font-mono">
-                    <thead className="bg-paper-200/70 dark:bg-stone-950 text-stone-600 dark:text-stone-400 text-[11px]">
-                      <tr>
-                        {sqlResults[0].columns.map((col, idx) => (
-                          <th key={idx} className="py-2 px-3">{col}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-paper-200 dark:divide-stone-800 text-stone-800 dark:text-stone-300">
-                      {sqlResults[0].values.map((row, rIdx) => (
-                        <tr key={rIdx} className="hover:bg-paper-100/80 dark:hover:bg-stone-800/40">
-                          {row.map((val, cIdx) => (
-                            <td key={cIdx} className="py-2 px-3 truncate max-w-xs">
-                              {val !== null ? String(val) : <span className="text-stone-500 dark:text-stone-600">NULL</span>}
-                            </td>
-                          ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 7: MCP SERVER INSPECTOR */}
-      {activeTab === 'mcp' && (
-        <div className="space-y-6">
-          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-6 shadow-sm dark:shadow-md space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
-                  <Terminal className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                  Model Context Protocol (MCP) Server
-                </h2>
-                <p className="text-xs text-stone-600 dark:text-stone-400">
-                  Standard JSON-RPC 2.0 & SSE transport endpoint running at <code className="text-emerald-700 dark:text-emerald-400 font-mono">/api/mcp</code>
-                </p>
-              </div>
-
-              <button
-                onClick={handleCopyConfig}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 border border-paper-300 dark:border-stone-700 rounded-lg text-xs font-medium transition-colors"
-              >
-                {copiedConfig ? <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedConfig ? 'Copied' : 'Copy Claude Desktop Config'}</span>
-              </button>
-            </div>
-
-            <div className="bg-paper-100/80 dark:bg-stone-900 border border-paper-300 dark:border-stone-800 rounded-xl p-4 space-y-3">
-              <div className="text-xs font-semibold text-stone-900 dark:text-stone-200 flex items-center gap-2">
-                <Play className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                Interactive MCP Tool Execution Playground
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Tool Method</label>
-                  <select
-                    value={mcpSelectedTool}
-                    onChange={(e) => setMcpSelectedTool(e.target.value)}
-                    className="w-full px-3 py-2 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-200 focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value="search_multi_engine">search_multi_engine</option>
-                    <option value="search_weather_forecast">search_weather_forecast</option>
-                    <option value="rig_provider_agent">rig_provider_agent</option>
-                    <option value="generate_seasonal_schedule">generate_seasonal_schedule</option>
-                    <option value="sync_sqlite_db">sync_sqlite_db</option>
-                  </select>
-                </div>
-
-                <div className="sm:col-span-2">
-                  <label className="block text-[11px] text-stone-600 dark:text-stone-400 mb-1">Query Argument</label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={mcpQueryInput}
-                      onChange={(e) => setMcpQueryInput(e.target.value)}
-                      placeholder="Enter query argument..."
-                      className="flex-1 px-3 py-2 bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-200 placeholder-stone-500 dark:placeholder-stone-400 focus:outline-none focus:border-emerald-500"
-                    />
-                    <button
-                      onClick={handleRunMcpTool}
-                      disabled={isCallingMcp}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50"
-                    >
-                      <Play className="w-3 h-3" />
-                      <span>{isCallingMcp ? 'Calling...' : 'Call'}</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {mcpToolResult && (
-                <div className="mt-3">
-                  <div className="text-[11px] text-stone-600 dark:text-stone-400 mb-1 font-mono">JSON-RPC 2.0 Response Result:</div>
-                  <pre className="p-3 bg-paper-200/80 dark:bg-black/60 rounded-lg font-mono text-[11px] text-emerald-900 dark:text-emerald-400 overflow-x-auto max-h-48 border border-paper-300 dark:border-stone-800">
-                    {JSON.stringify(mcpToolResult, null, 2)}
-                  </pre>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 8: RIG.RS ARCHITECTURE */}
-      {activeTab === 'rig' && (
-        <div className="space-y-6">
-          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-6 shadow-sm dark:shadow-md space-y-4">
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div>
-                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
-                  <Cpu className="w-4 h-4 text-amber-700 dark:text-amber-400" />
-                  Rig.rs AI Provider Framework Integration
-                </h2>
-                <p className="text-xs text-stone-600 dark:text-stone-400">
-                  Built with <a href="https://rig.rs/" target="_blank" rel="noopener noreferrer" className="text-amber-700 dark:text-amber-400 underline">rig.rs</a> (crate: <code className="text-amber-800 dark:text-amber-300">rig-core = "0.47"</code>) for unified LLM provider switching in Rust.
-                </p>
-              </div>
-
-              <button
-                onClick={onOpenRigModal}
-                className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 dark:bg-amber-600 dark:hover:bg-amber-500 text-stone-950 font-bold rounded-lg text-xs transition-colors"
-              >
-                Open Rig Hub
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              <div className="p-4 bg-paper-100/80 dark:bg-stone-900 border border-paper-300 dark:border-stone-750 rounded-xl space-y-2">
-                <span className="font-bold text-amber-800 dark:text-amber-300 block">Rig Provider Client in Rust</span>
-                <p className="text-stone-600 dark:text-stone-400 text-[11px]">
-                  Reads <code className="text-stone-800 dark:text-stone-300 font-mono">GEMINI_API_KEY</code> from the environment and instantiates completion models with type-safe tool execution.
-                </p>
-                <pre className="p-2.5 bg-paper-200/80 dark:bg-black/60 rounded-lg font-mono text-[11px] text-stone-800 dark:text-amber-300 border border-paper-300 dark:border-stone-800 overflow-x-auto">
-{`let client = Gemini::from_env()?;
-let model = client.completion("gemini-2.5-flash");
-let agent = AgentBuilder::new(model)
-    .preamble("Technical architect")
-    .build();`}
-                </pre>
-              </div>
-
-              <div className="p-4 bg-paper-100/80 dark:bg-stone-900 border border-paper-300 dark:border-stone-750 rounded-xl space-y-2">
-                <span className="font-bold text-emerald-800 dark:text-emerald-300 block">Multi-Provider Switching</span>
-                <p className="text-stone-600 dark:text-stone-400 text-[11px]">
-                  Easily swap between Gemini, OpenAI, Anthropic, or local offline Ollama models without modifying prompt templates.
-                </p>
-                <div className="flex flex-wrap gap-1.5 pt-2">
-                  <span className="px-2 py-1 rounded bg-white dark:bg-stone-800 text-stone-800 dark:text-stone-300 text-[10px] font-mono border border-paper-300 dark:border-stone-700">rig::providers::gemini</span>
-                  <span className="px-2 py-1 rounded bg-white dark:bg-stone-800 text-stone-800 dark:text-stone-300 text-[10px] font-mono border border-paper-300 dark:border-stone-700">rig::providers::anthropic</span>
-                  <span className="px-2 py-1 rounded bg-white dark:bg-stone-800 text-stone-800 dark:text-stone-300 text-[10px] font-mono border border-paper-300 dark:border-stone-700">rig::providers::openai</span>
-                  <span className="px-2 py-1 rounded bg-white dark:bg-stone-800 text-stone-800 dark:text-stone-300 text-[10px] font-mono border border-paper-300 dark:border-stone-700">rig::providers::ollama</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 9: TAURI & RUST HUB */}
-      {activeTab === 'tauri' && (
-        <div className="space-y-6">
-          <div className="bg-paper-50 dark:bg-stone-850/80 border border-paper-300 dark:border-stone-800 rounded-2xl p-6 shadow-sm dark:shadow-md space-y-5">
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-base font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
-                  <Monitor className="w-4 h-4 text-cyan-700 dark:text-cyan-400" />
-                  Cross-Platform Tauri & Rust Native Backend
-                </h2>
-                <span className="px-2 py-0.5 rounded text-[10px] bg-cyan-50 dark:bg-cyan-950 text-cyan-800 dark:text-cyan-400 border border-cyan-200 dark:border-cyan-800 font-mono">
-                  Windows • macOS • Linux
-                </span>
-              </div>
-              <p className="text-xs text-stone-600 dark:text-stone-400 mt-1">
-                PlanTerra includes a complete, high-performance Rust backend in <code className="text-cyan-800 dark:text-cyan-300 font-mono">src-tauri/</code> with native rusqlite persistence and native MCP server capabilities.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="p-4 bg-paper-100/80 dark:bg-stone-900 border border-paper-300 dark:border-stone-750 rounded-xl space-y-2">
-                <h3 className="font-bold text-xs text-cyan-800 dark:text-cyan-300">Run Desktop App with Tauri</h3>
-                <p className="text-[11px] text-stone-600 dark:text-stone-400">
-                  Prerequisites: Rust toolchain (<code className="text-stone-900 dark:text-stone-200 font-mono">curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh</code>)
-                </p>
-                <pre className="p-3 bg-paper-200/80 dark:bg-black/60 rounded-lg text-xs font-mono text-stone-800 dark:text-cyan-400 border border-paper-300 dark:border-stone-800 overflow-x-auto">
-                  # Run in desktop dev mode{"\n"}
-                  cargo tauri dev{"\n\n"}
-                  # Build native installer (.msi, .dmg, .AppImage){"\n"}
-                  cargo tauri build
-                </pre>
-              </div>
-
-              <div className="p-4 bg-paper-100/80 dark:bg-stone-900 border border-paper-300 dark:border-stone-750 rounded-xl space-y-2">
-                <h3 className="font-bold text-xs text-amber-800 dark:text-amber-300">Native Rust Backend Architecture</h3>
-                <ul className="text-[11px] text-stone-700 dark:text-stone-400 space-y-1.5 list-disc list-inside">
-                  <li><code className="text-stone-900 dark:text-stone-200">src-tauri/Cargo.toml</code>: Tauri 2.0, Rig-core 0.47, Rusqlite 0.31</li>
-                  <li><code className="text-stone-900 dark:text-stone-200">src-tauri/src/rig_agent.rs</code>: Rig.rs Gemini & multi-provider agent</li>
-                  <li><code className="text-stone-900 dark:text-stone-200">src-tauri/src/main.rs</code>: Native command handlers & state</li>
-                  <li><code className="text-stone-900 dark:text-stone-200">src-tauri/src/mcp_server.rs</code>: Native Rust MCP JSON-RPC 2.0</li>
-                  <li><code className="text-stone-900 dark:text-stone-200">src-tauri/src/db.rs</code>: Rusqlite tables & relational queries</li>
-                </ul>
-              </div>
-            </div>
-          </div>
-        </div>
+      {/* TABS 6-9: DEV CONSOLES (SQLITE, MCP, RIG.RS, TAURI) */}
+      {(activeTab === 'sqlite' || activeTab === 'mcp' || activeTab === 'rig' || activeTab === 'tauri') && (
+        <DevConsolePanels
+          activeTab={activeTab}
+          project={project}
+          onOpenRigModal={onOpenRigModal}
+          onNotify={notify}
+        />
       )}
 
       {/* MODAL: ADD COMPONENT */}

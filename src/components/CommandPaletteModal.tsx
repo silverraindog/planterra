@@ -26,6 +26,8 @@ import {
   CornerDownLeft,
   Lightbulb,
   BookOpen,
+  CalendarClock,
+  ShoppingCart,
 } from 'lucide-react';
 
 export type JumpTab =
@@ -77,6 +79,8 @@ interface CommandPaletteModalProps {
   onToggleTheme: () => void;
   onUndo: () => void;
   onRedo: () => void;
+  onOpenAgenda?: () => void;
+  onOpenShoppingList?: () => void;
 }
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
@@ -99,6 +103,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onToggleTheme,
   onUndo,
   onRedo,
+  onOpenAgenda,
+  onOpenShoppingList,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -117,6 +123,28 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     const entries: SearchEntry[] = [];
 
     // Quick Actions
+    if (onOpenAgenda) {
+      entries.push({
+        id: 'act-agenda',
+        group: 'Actions',
+        title: 'Open Today & This Week Agenda',
+        subtitle: `Overdue, due today, and 7-day tasks across ${projects.length} projects`,
+        keywords: 'agenda today this week overdue schedule queue tasks due',
+        icon: CalendarClock,
+        onSelect: onOpenAgenda,
+      });
+    }
+    if (onOpenShoppingList) {
+      entries.push({
+        id: 'act-shopping-list',
+        group: 'Actions',
+        title: 'Open Printable Store Shopping List',
+        subtitle: 'Group unpurchased BOM materials by supplier or category and print',
+        keywords: 'shopping list bom store supplier hardware print checklist buy',
+        icon: ShoppingCart,
+        onSelect: onOpenShoppingList,
+      });
+    }
     entries.push({
       id: 'act-new',
       group: 'Actions',
@@ -142,9 +170,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         {
           id: 'act-research',
           group: 'Actions',
-          title: 'Open Web Research & SKILL.md Library',
-          subtitle: `Fetch websites, tag references, and compile 101 guides for ${activeProject.name}`,
-          keywords: 'research website url wiki skill.md howto 101 guide tags ollama',
+          title: 'Open Ollama Research & Skills Manager',
+          subtitle: `Manage local instructions, crawl URLs into SKILL.md, and distill knowledge for ${activeProject.name}`,
+          keywords: 'ollama research skills manager crawl url wiki skill.md distillation modelfile tags',
           icon: BookOpen,
           badge: `${activeProject.researchDocs?.length || 0}`,
           onSelect: () => onSelectProjectAndTab(activeProject.id, 'research'),
@@ -394,6 +422,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     onToggleTheme,
     onUndo,
     onRedo,
+    onOpenAgenda,
+    onOpenShoppingList,
   ]);
 
   const filtered = useMemo(() => {

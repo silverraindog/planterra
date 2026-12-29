@@ -2,10 +2,16 @@ import express, { Request, Response } from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
-import dns from 'node:dns/promises';
-import net from 'node:net';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import {
+  MAX_RESEARCH_FETCH_BYTES,
+  MAX_RESEARCH_TEXT_CHARS,
+  MAX_RESEARCH_REDIRECTS,
+  validatePublicHttpUrl,
+  extractReadableTextFromHtml,
+  extractSameOriginLinks,
+} from './src/server/ssrfGuard';
 
 dotenv.config();
 
@@ -289,6 +295,30 @@ const MCP_TOOLS = [
         provider: { type: 'string', enum: ['gemini', 'openai', 'anthropic', 'ollama'], description: 'Rig provider to route through' }
       },
       required: ['prompt']
+    }
+  },
+  {
+    name: 'list_cached_skills',
+    description: 'Lists cached SKILL.md research documents synced from PlanTerra projects and the global skill library, optionally filtered by tag or project name.',
+    parameters: {
+      type: 'object',
+      properties: {
+        tag: { type: 'string', description: 'Optional tag filter' },
+        scope: { type: 'string', enum: ['all', 'global', 'project'], description: 'Filter by skill scope' }
+      }
+    }
+  },
+  {
+    name: 'search_cached_skills',
+    description: 'Searches cached SKILL.md research documents by keyword or tag and returns matching excerpts, actionable how-to steps, and open exploration notes.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Keyword to match against title, overview, tags, steps, or markdown' },
+        tag: { type: 'string', description: 'Optional tag filter' },
+        limit: { type: 'number', description: 'Maximum results to return (1-10)' }
+      },
+      required: ['query']
     }
   }
 ];
@@ -780,142 +810,15 @@ No markdown fences.`;
 });
 
 // -----------------------------------------------------------------------------
-// API: Web Research Fetcher (SSRF-Hardened) & 101 / SKILL.md Analyzer
+// API: Web Research Fetcher (SSRF-Hardened via src/server/ssrfGuard) & 101 / SKILL.md Analyzer
 // -----------------------------------------------------------------------------
-const MAX_RESEARCH_FETCH_BYTES = 1_500_000;
-const MAX_RESEARCH_TEXT_CHARS = 18_000;
-const MAX_RESEARCH_REDIRECTS = 3;
-const BLOCKED_RESEARCH_HOSTS = new Set([
-  'localhost',
-  'metadata.google.internal',
-  'metadata.goog',
-  'instance-data',
-]);
 
-function isBlockedIpv4(ip: string): boolean {
-  const parts = ip.split('.').map((n) => Number.parseInt(n, 10));
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-    return true;
-  }
-  const [a, b] = parts;
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a >= 224) return true; // multicast & reserved
-  return false;
-}
-
-function isBlockedIpAddress(rawIp: string): boolean {
-  const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
-  const version = net.isIP(ip);
-  if (version === 4) return isBlockedIpv4(ip);
-  if (version === 6) {
-    if (ip === '::' || ip === '::1') return true;
-    if (ip.startsWith('fc') || ip.startsWith('fd')) return true; // ULA fc00::/7
-    if (/^fe[89ab]/.test(ip)) return true; // link-local fe80::/10
-    if (ip.startsWith('ff')) return true; // multicast
-    const mappedDotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(ip);
-    if (mappedDotted) return isBlockedIpv4(mappedDotted[1]);
-    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
-    if (mappedHex) {
-      const hi = Number.parseInt(mappedHex[1], 16);
-      const lo = Number.parseInt(mappedHex[2], 16);
-      return isBlockedIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
-    }
-    return false;
-  }
-  return true;
-}
-
-async function validatePublicHttpUrl(rawUrl: string): Promise<URL> {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    throw new Error('Enter a valid website URL starting with https:// or http://.');
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('Only http:// and https:// website URLs are supported.');
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error('URLs containing embedded credentials are not allowed.');
-  }
-  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (!hostname || BLOCKED_RESEARCH_HOSTS.has(hostname) || hostname.endsWith('.localhost') || hostname.endsWith('.local')) {
-    throw new Error('Private, loopback, and local network addresses are not permitted.');
-  }
-  if (net.isIP(hostname)) {
-    if (isBlockedIpAddress(hostname)) {
-      throw new Error('Private, loopback, and local IP addresses are not permitted.');
-    }
-    return parsed;
-  }
-  const resolved = await dns.lookup(hostname, { all: true, verbatim: true });
-  if (!resolved.length) {
-    throw new Error(`Could not resolve host "${hostname}".`);
-  }
-  for (const record of resolved) {
-    if (isBlockedIpAddress(record.address)) {
-      throw new Error('Target host resolves to a restricted private or local network address.');
-    }
-  }
-  return parsed;
-}
-
-function decodeBasicHtmlEntities(text: string): string {
-  return text
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ' ';
-    })
-    .replace(/&#(\d+);/g, (_, dec) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ' ';
-    });
-}
-
-function extractReadableTextFromHtml(rawBody: string, contentType: string): { title: string; text: string } {
-  if (!contentType.includes('html')) {
-    const cleaned = rawBody.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_RESEARCH_TEXT_CHARS);
-    return { title: '', text: cleaned };
-  }
-
-  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(rawBody);
-  const title = titleMatch ? decodeBasicHtmlEntities(titleMatch[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, 180) : '';
-
-  const stripped = rawBody
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(script|style|noscript|svg|canvas|template|iframe|nav|footer)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article|\/blockquote)\b[^>]*>/gi, '\n')
-    .replace(/<h([1-6])\b[^>]*>/gi, '\n\n## ')
-    .replace(/<li\b[^>]*>/gi, '\n- ')
-    .replace(/<[^>]+>/g, ' ');
-
-  const text = decodeBasicHtmlEntities(stripped)
-    .replace(/[ \t\f\v]+/g, ' ')
-    .replace(/ *\n */g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .slice(0, MAX_RESEARCH_TEXT_CHARS);
-
-  return { title, text };
-}
-
-async function fetchPublicWebPageText(rawUrl: string): Promise<{
-  url: string;
+async function fetchSinglePublicPage(rawUrl: string): Promise<{
   finalUrl: string;
   title: string;
   text: string;
-  charCount: number;
-  fetchedAt: string;
+  rawHtml: string;
+  contentType: string;
 }> {
   let currentUrl = await validatePublicHttpUrl(rawUrl);
 
@@ -982,25 +885,79 @@ async function fetchPublicWebPageText(rawUrl: string): Promise<{
     }
 
     return {
-      url: rawUrl.trim(),
       finalUrl: currentUrl.toString(),
       title: extracted.title || currentUrl.hostname,
       text: extracted.text,
-      charCount: extracted.text.length,
-      fetchedAt: new Date().toISOString(),
+      rawHtml: contentType.includes('html') ? rawBody : '',
+      contentType: contentType || 'text/html',
     };
   }
 
   throw new Error('Unable to fetch the requested website.');
 }
 
+async function fetchPublicWebPageText(rawUrl: string, requestedMaxPages = 1): Promise<{
+  url: string;
+  finalUrl: string;
+  title: string;
+  text: string;
+  charCount: number;
+  fetchedAt: string;
+  crawledUrls: string[];
+  pagesCrawled: number;
+}> {
+  const maxPages = Math.min(5, Math.max(1, Math.round(Number(requestedMaxPages) || 1)));
+  const root = await fetchSinglePublicPage(rawUrl);
+  const crawledUrls: string[] = [root.finalUrl];
+  const combinedParts: string[] = [`# Source Page 1: ${root.title}\nURL: ${root.finalUrl}\n\n${root.text}`];
+  let totalChars = root.text.length;
+
+  if (maxPages > 1 && root.rawHtml) {
+    const startTime = Date.now();
+    const rootParsed = new URL(root.finalUrl);
+    const candidateLinks = extractSameOriginLinks(root.rawHtml, rootParsed, (maxPages - 1) * 3);
+    const maxTotalChars = 24_000;
+
+    for (const link of candidateLinks) {
+      if (crawledUrls.length >= maxPages) break;
+      if (totalChars >= maxTotalChars) break;
+      if (Date.now() - startTime > 16_000) break;
+      try {
+        const sub = await fetchSinglePublicPage(link);
+        if (crawledUrls.includes(sub.finalUrl)) continue;
+        const budget = Math.max(0, maxTotalChars - totalChars);
+        if (budget < 300) break;
+        const snippet = sub.text.slice(0, budget);
+        crawledUrls.push(sub.finalUrl);
+        combinedParts.push(`\n\n---\n# Source Page ${crawledUrls.length}: ${sub.title}\nURL: ${sub.finalUrl}\n\n${snippet}`);
+        totalChars += snippet.length;
+      } catch {
+        // Skip individual sub-page failures cleanly
+      }
+    }
+  }
+
+  const combinedText = combinedParts.join('').slice(0, 24_000);
+  return {
+    url: rawUrl.trim(),
+    finalUrl: root.finalUrl,
+    title: root.title,
+    text: combinedText,
+    charCount: combinedText.length,
+    fetchedAt: new Date().toISOString(),
+    crawledUrls,
+    pagesCrawled: crawledUrls.length,
+  };
+}
+
 app.post('/api/research/fetch', async (req: Request, res: Response) => {
   try {
     const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const maxPages = Math.min(5, Math.max(1, Math.round(Number(req.body?.maxPages) || 1)));
     if (!rawUrl) {
       return res.status(400).json({ error: 'A website URL is required.' });
     }
-    const page = await fetchPublicWebPageText(rawUrl);
+    const page = await fetchPublicWebPageText(rawUrl, maxPages);
     return res.json(page);
   } catch (err: any) {
     return res.status(400).json({ error: err?.message || 'Could not fetch website content.' });
@@ -1010,15 +967,19 @@ app.post('/api/research/fetch', async (req: Request, res: Response) => {
 app.post('/api/research/analyze', async (req: Request, res: Response) => {
   try {
     const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
-    const pastedText = typeof req.body?.sourceText === 'string' ? req.body.sourceText.trim().slice(0, MAX_RESEARCH_TEXT_CHARS) : '';
+    const maxPages = Math.min(5, Math.max(1, Math.round(Number(req.body?.maxPages) || 1)));
+    const pastedText = typeof req.body?.sourceText === 'string' ? req.body.sourceText.trim().slice(0, 24_000) : '';
     const providedTitle = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 180) : '';
+    const customInstruction = typeof req.body?.customSystemInstruction === 'string'
+      ? req.body.customSystemInstruction.trim().slice(0, 1200)
+      : '';
     const tags = Array.isArray(req.body?.tags)
       ? req.body.tags.map((t: unknown) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 12)
       : [];
     const criteria: string[] = Array.isArray(req.body?.criteria)
       ? req.body.criteria.map((c: unknown) => String(c).trim().slice(0, 160)).filter(Boolean).slice(0, 10)
-      : ['What is it?', 'How does it work?', 'Prerequisites & setup', 'Step-by-step guide', 'Common mistakes & safety notes'];
-    const template = typeof req.body?.template === 'string' ? req.body.template.slice(0, 40) : 'howto-101';
+      : ['What is it?', 'How does it work?', 'Prerequisites & setup', 'Step-by-step guide', 'Open questions & caveats'];
+    const template = typeof req.body?.template === 'string' ? req.body.template.slice(0, 40) : 'skill-md';
     const projectContext = typeof req.body?.projectContext === 'string' ? req.body.projectContext.trim().slice(0, 300) : '';
 
     if (!rawUrl && !pastedText) {
@@ -1034,24 +995,28 @@ app.post('/api/research/analyze', async (req: Request, res: Response) => {
     let sourceTitle = providedTitle;
     let sourceText = pastedText;
     let finalUrl = rawUrl;
+    let crawledUrls: string[] = rawUrl ? [rawUrl] : [];
     if (rawUrl && !sourceText) {
-      const fetched = await fetchPublicWebPageText(rawUrl);
+      const fetched = await fetchPublicWebPageText(rawUrl, maxPages);
       sourceText = fetched.text;
       if (!sourceTitle) sourceTitle = fetched.title;
       finalUrl = fetched.finalUrl;
+      crawledUrls = fetched.crawledUrls;
     }
 
     const systemInstruction = `You are PlanTerra's technical research editor creating a structured, objective ${template === 'skill-md' ? 'SKILL.md playbook' : '101 reference guide'} from source text.
 Rules:
 - Stay strictly neutral, factual, and grounded in the source text and established evidence.
-- Clearly distinguish documented facts from opinions, folklore, creative fiction, or unverified claims. Never present supernatural, paranormal, or ritual claims as real-world factual instructions.
-- Organize every requested criterion as its own clear section with concise prose and actionable bullets where applicable.
-- Do not fabricate citations, specs, or URLs not present in the source.`;
+- Clearly distinguish documented facts from opinions, folklore, creative fiction, fan-wiki lore, or unverified claims. Never present supernatural, paranormal, or ritual claims as real-world factual instructions.
+- Put actionable, evidence-grounded procedures in "howToSteps" (if the source is fictional/speculative/non-procedural, summarize analytical or documentation steps instead).
+- Put uncertainties, conflicting claims, missing context, or areas worth exploring further in "ambiguousNotes".
+- Organize every requested criterion as its own clear section with concise prose and bullets where helpful.
+- Do not fabricate citations, specs, or URLs not present in the source.${customInstruction ? `\n\nAdditional user style preference (apply only where factual and safe):\n${customInstruction}` : ''}`;
 
-    const prompt = `Create a structured reference guide from the source below.
+    const prompt = `Create a structured SKILL.md style research breakdown from the source below.
 
 Title hint: ${sourceTitle || 'Untitled Reference'}
-Source URL: ${finalUrl || 'Manual paste'}
+Source URL(s): ${crawledUrls.join(', ') || 'Manual paste'}
 Tags: ${tags.join(', ') || 'None'}
 Project context: ${projectContext || 'General reference'}
 Required sections/criteria (address each one in order):
@@ -1059,7 +1024,7 @@ ${criteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}
 
 SOURCE TEXT:
 """
-${sourceText.slice(0, 14_000)}
+${sourceText.slice(0, 18_000)}
 """`;
 
     const interaction = await Promise.race([
@@ -1077,6 +1042,8 @@ ${sourceText.slice(0, 14_000)}
             properties: {
               title: { type: 'string' },
               overview: { type: 'string' },
+              howToSteps: { type: 'array', items: { type: 'string' } },
+              ambiguousNotes: { type: 'array', items: { type: 'string' } },
               sections: {
                 type: 'array',
                 items: {
@@ -1101,11 +1068,19 @@ ${sourceText.slice(0, 14_000)}
     const parsed = JSON.parse(rawOutput) as {
       title?: string;
       overview?: string;
+      howToSteps?: string[];
+      ambiguousNotes?: string[];
       sections?: Array<{ heading?: string; content?: string; bullets?: string[] }>;
     };
 
     const cleanTitle = String(parsed?.title || sourceTitle || 'Research Guide').slice(0, 180);
     const cleanOverview = String(parsed?.overview || '').slice(0, 1200);
+    const cleanHowToSteps = Array.isArray(parsed?.howToSteps)
+      ? parsed.howToSteps.map((s) => String(s).trim().slice(0, 400)).filter(Boolean).slice(0, 12)
+      : [];
+    const cleanAmbiguousNotes = Array.isArray(parsed?.ambiguousNotes)
+      ? parsed.ambiguousNotes.map((n) => String(n).trim().slice(0, 400)).filter(Boolean).slice(0, 10)
+      : [];
     const cleanSections = (Array.isArray(parsed?.sections) ? parsed.sections : []).slice(0, 12).map((s, idx) => ({
       heading: String(s?.heading || criteria[idx] || `Section ${idx + 1}`).slice(0, 140),
       content: String(s?.content || '').slice(0, 3000),
@@ -1117,9 +1092,13 @@ ${sourceText.slice(0, 14_000)}
     return res.json({
       title: cleanTitle,
       url: finalUrl,
+      crawledUrls,
       overview: cleanOverview,
+      howToSteps: cleanHowToSteps,
+      ambiguousNotes: cleanAmbiguousNotes,
       sections: cleanSections,
       sourceExcerpt: sourceText.slice(0, 1600),
+      cachedText: sourceText.slice(0, 14_000),
       engineUsed: 'gemini',
       modelUsed: 'gemini-helium',
     });
@@ -1165,6 +1144,24 @@ app.post('/api/project/refine', async (req: Request, res: Response) => {
       ? project.risks.map((r: any) => String(r?.title || '')).filter(Boolean).slice(0, 20)
       : [];
 
+    const rawSkillContext = Array.isArray(req.body?.skillContext) ? req.body.skillContext.slice(0, 5) : [];
+    const skillContextBlock = rawSkillContext
+      .map((s: any, idx: number) => {
+        if (!s || typeof s !== 'object') return '';
+        const title = String(s.title || `Skill ${idx + 1}`).slice(0, 140);
+        const overview = String(s.overview || '').slice(0, 500);
+        const steps = Array.isArray(s.howToSteps)
+          ? s.howToSteps.slice(0, 8).map((st: any) => `  - ${String(st).slice(0, 200)}`).join('\n')
+          : '';
+        const notes = Array.isArray(s.ambiguousNotes)
+          ? s.ambiguousNotes.slice(0, 4).map((nt: any) => `  - ${String(nt).slice(0, 180)}`).join('\n')
+          : '';
+        return `SKILL #${idx + 1}: ${title}\nOverview: ${overview}${steps ? `\nSteps:\n${steps}` : ''}${notes ? `\nCaveats/Open Questions:\n${notes}` : ''}`;
+      })
+      .filter(Boolean)
+      .join('\n\n')
+      .slice(0, 4500);
+
     const refinePrompt = `You are a senior engineer and project planner refining an existing project plan.
 Project: "${safeName}"
 Category: "${safeCategory}"
@@ -1172,7 +1169,7 @@ Location: "${safeLocation}" (${safeHemisphere} Hemisphere)
 Focus mode: "${focus}"
 ${trackCosts ? `Currency for estimatedCost numbers: "${safeCurrency}"` : 'Budgeting is OFF for this project: set estimatedCost to 0 on all materials and omit cost advice.'}
 User request: "${instruction}"
-
+${skillContextBlock ? `\nReference SKILL.md Knowledge Base (incorporate verified practical steps, materials, and risks where relevant; do not blindly copy speculative or unverified claims):\n${skillContextBlock}\n` : ''}
 Already present (DO NOT duplicate these items):
 - Components: ${existingComponents.join(', ') || 'None'}
 - Materials: ${existingMaterials.join(', ') || 'None'}
@@ -1364,14 +1361,69 @@ Do not wrap in markdown fences.`;
 // MCP Server Standard Endpoints (JSON-RPC 2.0 & SSE)
 // -----------------------------------------------------------------------------
 
+interface SyncedMcpSkill {
+  id: string;
+  title: string;
+  url: string;
+  projectName?: string;
+  scope: 'global' | 'project';
+  tags: string[];
+  overview: string;
+  howToSteps: string[];
+  ambiguousNotes: string[];
+  markdown: string;
+  updatedAt: string;
+}
+
+let syncedMcpSkills: SyncedMcpSkill[] = [];
+
+app.post('/api/mcp/skills-sync', (req: Request, res: Response) => {
+  const incoming = Array.isArray(req.body?.skills) ? req.body.skills : [];
+  const next: SyncedMcpSkill[] = [];
+  for (const raw of incoming.slice(0, 120)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = typeof raw.id === 'string' ? raw.id.trim().slice(0, 120) : '';
+    const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 200) : '';
+    if (!id || !title) continue;
+    const rawUrl = typeof raw.url === 'string' ? raw.url.trim() : '';
+    let safeUrl = '';
+    if (rawUrl) {
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          safeUrl = parsed.toString().slice(0, 500);
+        }
+      } catch {
+        safeUrl = '';
+      }
+    }
+    next.push({
+      id,
+      title,
+      url: safeUrl,
+      projectName: typeof raw.projectName === 'string' ? raw.projectName.trim().slice(0, 140) : undefined,
+      scope: raw.scope === 'global' ? 'global' : 'project',
+      tags: Array.isArray(raw.tags) ? raw.tags.map((t: unknown) => String(t).trim().slice(0, 32)).filter(Boolean).slice(0, 14) : [],
+      overview: typeof raw.overview === 'string' ? raw.overview.trim().slice(0, 1500) : '',
+      howToSteps: Array.isArray(raw.howToSteps) ? raw.howToSteps.map((s: unknown) => String(s).trim().slice(0, 300)).filter(Boolean).slice(0, 20) : [],
+      ambiguousNotes: Array.isArray(raw.ambiguousNotes) ? raw.ambiguousNotes.map((n: unknown) => String(n).trim().slice(0, 300)).filter(Boolean).slice(0, 15) : [],
+      markdown: typeof raw.markdown === 'string' ? raw.markdown.slice(0, 12000) : '',
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt.slice(0, 40) : new Date().toISOString(),
+    });
+  }
+  syncedMcpSkills = next;
+  return res.json({ synced: syncedMcpSkills.length });
+});
+
 app.get('/api/mcp/tools', (_req: Request, res: Response) => {
   return res.json({
     tools: MCP_TOOLS,
     server: {
       name: 'planterra-mcp-server',
-      version: '1.2.0',
+      version: '1.3.0',
       rigEngine: 'rig-core 0.47',
       status: 'active',
+      syncedSkillsCount: syncedMcpSkills.length,
       transport: ['HTTP JSON-RPC', 'SSE', 'stdio-tauri']
     }
   });
@@ -1596,6 +1648,70 @@ app.post('/api/mcp', async (req: Request, res: Response) => {
             desktopEngine: 'rusqlite 0.31 (bundled sqlite3)',
           };
         }
+      } else if (toolName === 'list_cached_skills') {
+        const tagFilter = typeof toolArgs?.tag === 'string' ? toolArgs.tag.trim().toLowerCase() : '';
+        const scopeFilter = typeof toolArgs?.scope === 'string' ? toolArgs.scope.trim().toLowerCase() : 'all';
+        const matched = syncedMcpSkills.filter((s) => {
+          if (scopeFilter === 'global' && s.scope !== 'global') return false;
+          if (scopeFilter === 'project' && s.scope !== 'project') return false;
+          if (tagFilter && !s.tags.some((t) => t.toLowerCase() === tagFilter)) return false;
+          return true;
+        });
+        toolResult = {
+          content: [
+            {
+              type: 'text',
+              text: matched.length === 0
+                ? 'No cached SKILL.md documents matched. Create or cache skills inside the Ollama Research & Skills tab.'
+                : matched.map((s) => `• ${s.title} [${s.scope}] (${s.tags.join(', ') || 'untagged'}) — ${s.howToSteps.length} steps`).join('\n'),
+            }
+          ],
+          skills: matched.map((s) => ({
+            id: s.id,
+            title: s.title,
+            scope: s.scope,
+            projectName: s.projectName,
+            url: s.url,
+            tags: s.tags,
+            stepCount: s.howToSteps.length,
+            updatedAt: s.updatedAt,
+          })),
+        };
+      } else if (toolName === 'search_cached_skills') {
+        const query = typeof toolArgs?.query === 'string' ? toolArgs.query.trim().toLowerCase().slice(0, 200) : '';
+        if (!query) {
+          throw new McpToolError('A non-empty query is required for search_cached_skills.', 400, -32602);
+        }
+        const tagFilter = typeof toolArgs?.tag === 'string' ? toolArgs.tag.trim().toLowerCase() : '';
+        const limit = Math.min(10, Math.max(1, Number(toolArgs?.limit) || 5));
+        const terms: string[] = query.split(/\s+/).filter(Boolean);
+        const matched = syncedMcpSkills
+          .filter((s) => {
+            if (tagFilter && !s.tags.some((t) => t.toLowerCase() === tagFilter)) return false;
+            const hay = `${s.title} ${s.overview} ${s.tags.join(' ')} ${s.howToSteps.join(' ')} ${s.ambiguousNotes.join(' ')} ${s.markdown}`.toLowerCase();
+            return terms.every((t: string) => hay.includes(t));
+          })
+          .slice(0, limit);
+        toolResult = {
+          content: [
+            {
+              type: 'text',
+              text: matched.length === 0
+                ? `No cached SKILL.md documents matched "${query}".`
+                : matched.map((s) => `### ${s.title}\n${s.overview}\n${s.howToSteps.length ? `Steps: ${s.howToSteps.slice(0, 5).join(' | ')}` : ''}`).join('\n\n'),
+            }
+          ],
+          matches: matched.map((s) => ({
+            id: s.id,
+            title: s.title,
+            scope: s.scope,
+            url: s.url,
+            tags: s.tags,
+            overview: s.overview,
+            howToSteps: s.howToSteps,
+            ambiguousNotes: s.ambiguousNotes,
+          })),
+        };
       } else {
         throw new Error(`Tool "${toolName}" not found.`);
       }
@@ -1615,10 +1731,50 @@ app.post('/api/mcp', async (req: Request, res: Response) => {
           uri: 'planterra://rig/architecture',
           name: 'Rig.rs Rust AI Provider Architecture',
           mimeType: 'text/markdown'
-        }
+        },
+        {
+          uri: 'planterra://skills/all',
+          name: `Cached SKILL.md Library (${syncedMcpSkills.length})`,
+          mimeType: 'application/json'
+        },
+        ...syncedMcpSkills.slice(0, 30).map((s) => ({
+          uri: `planterra://skills/${encodeURIComponent(s.id)}`,
+          name: `SKILL.md: ${s.title}`,
+          mimeType: 'text/markdown',
+        })),
       ];
       mcpLogs.unshift({ ...logEntry, result: { resources } });
       return res.json({ jsonrpc: '2.0', id, result: { resources } });
+    }
+
+    if (method === 'resources/read') {
+      const uri = typeof params?.uri === 'string' ? params.uri : '';
+      if (uri === 'planterra://skills/all') {
+        const result = {
+          contents: [
+            {
+              uri,
+              mimeType: 'application/json',
+              text: JSON.stringify(syncedMcpSkills.map((s) => ({ id: s.id, title: s.title, scope: s.scope, tags: s.tags, url: s.url, updatedAt: s.updatedAt })), null, 2),
+            }
+          ]
+        };
+        recordMcpLog({ ...logEntry, result });
+        return res.json({ jsonrpc: '2.0', id, result });
+      }
+      if (uri.startsWith('planterra://skills/')) {
+        const targetId = decodeURIComponent(uri.slice('planterra://skills/'.length));
+        const found = syncedMcpSkills.find((s) => s.id === targetId);
+        if (!found) {
+          throw new McpToolError(`Skill resource "${targetId}" not found.`, 404, -32002);
+        }
+        const result = {
+          contents: [{ uri, mimeType: 'text/markdown', text: found.markdown }],
+        };
+        recordMcpLog({ ...logEntry, result });
+        return res.json({ jsonrpc: '2.0', id, result });
+      }
+      throw new McpToolError(`Resource "${uri}" not found.`, 404, -32002);
     }
 
     return res.status(404).json({

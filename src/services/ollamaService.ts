@@ -135,9 +135,9 @@ function createTimeoutFetch(url: string, init: RequestInit, timeoutMs: number): 
   return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
-type TauriInvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+export type TauriInvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
-function getTauriInvoke(): TauriInvokeFn | null {
+export function getTauriInvoke(): TauriInvokeFn | null {
   if (typeof window === 'undefined') return null;
   const win = window as unknown as {
     __TAURI_INTERNALS__?: { invoke?: TauriInvokeFn };
@@ -519,5 +519,257 @@ export async function promptOllamaModel(
     totalDurationMs: typeof data.total_duration === 'number' && Number.isFinite(data.total_duration)
       ? Math.round(data.total_duration / 1_000_000)
       : undefined,
+  };
+}
+
+export function stripDataUrlBase64Prefix(dataUrl: string): string {
+  const trimmed = String(dataUrl || '').trim();
+  const commaIdx = trimmed.indexOf(',');
+  if (trimmed.startsWith('data:') && commaIdx !== -1) {
+    return trimmed.slice(commaIdx + 1).trim();
+  }
+  return trimmed;
+}
+
+export async function promptOllamaVision(
+  endpoint: string,
+  model: string,
+  prompt: string,
+  images: string[],
+  system?: string,
+): Promise<OllamaGenerateResult> {
+  const normalized = normalizeOllamaEndpoint(endpoint);
+  if (!normalized) {
+    throw new Error('Configure a valid local Ollama endpoint first.');
+  }
+  const cleanModel = model.trim();
+  if (!cleanModel) {
+    throw new Error('Select or enter a vision-capable Ollama model (e.g. llama3.2-vision, qwen2.5vl, llava) in Settings.');
+  }
+  const cleanImages = images.map(stripDataUrlBase64Prefix).filter(Boolean).slice(0, 4);
+  if (cleanImages.length === 0) {
+    throw new Error('Provide an image before running vision analysis.');
+  }
+
+  const tauriInvoke = getTauriInvoke();
+  if (tauriInvoke) {
+    try {
+      const nativeResult = (await tauriInvoke('ollama_generate', {
+        endpoint: normalized,
+        model: cleanModel,
+        prompt: prompt.trim(),
+        system: system?.trim() || null,
+        images: cleanImages,
+      })) as Partial<OllamaGenerateResult> | null;
+      if (nativeResult && typeof nativeResult.text === 'string') {
+        return {
+          model: typeof nativeResult.model === 'string' && nativeResult.model ? nativeResult.model : cleanModel,
+          text: nativeResult.text,
+          totalDurationMs: typeof nativeResult.totalDurationMs === 'number' ? nativeResult.totalDurationMs : undefined,
+        };
+      }
+    } catch (nativeErr: unknown) {
+      const msg = typeof nativeErr === 'string' ? nativeErr : nativeErr instanceof Error ? nativeErr.message : '';
+      if (!/command .* not found|unknown command/i.test(msg)) {
+        throw new Error(msg || buildConnectionErrorMessage(normalized, nativeErr));
+      }
+    }
+  }
+
+  const doPost = (baseUrl: string) =>
+    createTimeoutFetch(
+      `${baseUrl}/api/generate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: cleanModel,
+          prompt: prompt.trim(),
+          ...(system && system.trim() ? { system: system.trim() } : {}),
+          images: cleanImages,
+          stream: false,
+        }),
+      },
+      90000,
+    );
+
+  let resp: Response;
+  try {
+    resp = await doPost(normalized);
+  } catch (err: unknown) {
+    const fallbackUrl = getIpv4LoopbackFallback(normalized);
+    if (fallbackUrl && err instanceof TypeError) {
+      try {
+        resp = await doPost(fallbackUrl);
+      } catch (fallbackErr: unknown) {
+        throw new Error(buildConnectionErrorMessage(normalized, fallbackErr));
+      }
+    } else {
+      throw new Error(buildConnectionErrorMessage(normalized, err));
+    }
+  }
+
+  const data = (await resp.json().catch(() => null)) as {
+    response?: unknown;
+    error?: unknown;
+    model?: unknown;
+    total_duration?: unknown;
+  } | null;
+
+  if (!resp.ok) {
+    const serverErr = typeof data?.error === 'string' && data.error.trim()
+      ? data.error.trim()
+      : `Ollama returned HTTP ${resp.status}.`;
+    throw new Error(serverErr);
+  }
+  if (!data || typeof data.response !== 'string') {
+    throw new Error(`Unexpected response from ${normalized}/api/generate.`);
+  }
+
+  return {
+    model: typeof data.model === 'string' && data.model ? data.model : cleanModel,
+    text: data.response.trim() || 'Completed without text output.',
+    totalDurationMs: typeof data.total_duration === 'number' && Number.isFinite(data.total_duration)
+      ? Math.round(data.total_duration / 1_000_000)
+      : undefined,
+  };
+}
+
+export interface ExtractedReceiptFields {
+  title?: string;
+  vendor?: string;
+  amount?: number;
+  currency?: string;
+  date?: string;
+  receiptRef?: string;
+  category?: string;
+  notes?: string;
+  modelUsed: string;
+}
+
+export async function extractReceiptWithOllama(params: {
+  endpoint: string;
+  model: string;
+  imageDataUrl: string;
+  baseCurrency: string;
+  availableCategories: string[];
+}): Promise<ExtractedReceiptFields> {
+  const catList = params.availableCategories.slice(0, 12).join(', ');
+  const prompt = `Extract receipt details from this image and reply with ONLY a valid JSON object (no markdown fences).
+Schema:
+{
+  "title": "short purchase summary (max 60 chars)",
+  "vendor": "store or supplier name",
+  "amount": 0.00,
+  "currency": "3-letter ISO code like ${params.baseCurrency}",
+  "date": "YYYY-MM-DD or empty string if unclear",
+  "receiptRef": "invoice or receipt number or empty string",
+  "category": "best match from: ${catList}",
+  "notes": "optional tax or line-item summary"
+}
+If a numeric total is visible, put the final total paid in "amount" as a plain number.`;
+
+  const res = await promptOllamaVision(
+    params.endpoint,
+    params.model,
+    prompt,
+    [params.imageDataUrl],
+    'You are an accurate receipt OCR extractor. Return strict JSON only.',
+  );
+
+  const match = res.text.match(/\{[\s\S]*\}/);
+  let parsed: Record<string, unknown> | null = null;
+  if (match) {
+    try {
+      const obj = JSON.parse(match[0]);
+      if (obj && typeof obj === 'object') parsed = obj as Record<string, unknown>;
+    } catch {
+      // Fallback below
+    }
+  }
+  if (!parsed) {
+    throw new Error(`Model "${res.model}" responded, but did not return readable receipt JSON. Choose a vision model (e.g. llama3.2-vision, qwen2.5vl, llava) in Settings.`);
+  }
+
+  const rawAmt = typeof parsed.amount === 'number'
+    ? parsed.amount
+    : Number.parseFloat(String(parsed.amount ?? '').replace(/[^0-9.]/g, ''));
+
+  const isoDateMatch = /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.date || '').trim())
+    ? String(parsed.date).trim()
+    : undefined;
+
+  const rawCategory = String(parsed.category || '').trim();
+  const matchedCategory = params.availableCategories.find(
+    (c) => c.toLowerCase() === rawCategory.toLowerCase(),
+  );
+
+  const rawCur = String(parsed.currency || '').trim().toUpperCase();
+
+  return {
+    title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim().slice(0, 120) : undefined,
+    vendor: typeof parsed.vendor === 'string' && parsed.vendor.trim() ? parsed.vendor.trim().slice(0, 120) : undefined,
+    amount: Number.isFinite(rawAmt) && rawAmt > 0 ? Number(rawAmt.toFixed(2)) : undefined,
+    currency: /^[A-Z]{3}$/.test(rawCur) ? rawCur : undefined,
+    date: isoDateMatch,
+    receiptRef: typeof parsed.receiptRef === 'string' && parsed.receiptRef.trim() ? parsed.receiptRef.trim().slice(0, 60) : undefined,
+    category: matchedCategory,
+    notes: typeof parsed.notes === 'string' && parsed.notes.trim() ? parsed.notes.trim().slice(0, 240) : undefined,
+    modelUsed: res.model,
+  };
+}
+
+export interface AnalyzedWorkPhotoFields {
+  title?: string;
+  stageOrPhase?: string;
+  caption?: string;
+  modelUsed: string;
+}
+
+export async function analyzeWorkPhotoWithOllama(params: {
+  endpoint: string;
+  model: string;
+  imageDataUrl: string;
+  projectName: string;
+  availableStages: string[];
+}): Promise<AnalyzedWorkPhotoFields> {
+  const stageList = params.availableStages.join(', ');
+  const prompt = `Describe this project site/construction/work photo for "${params.projectName}". Reply with ONLY a valid JSON object:
+{
+  "title": "concise 3-7 word photo title",
+  "stageOrPhase": "exact match from: ${stageList}",
+  "caption": "1-2 factual sentences noting materials, work completed, or visible condition"
+}`;
+
+  const res = await promptOllamaVision(
+    params.endpoint,
+    params.model,
+    prompt,
+    [params.imageDataUrl],
+    'You document physical construction and project work photos factually. Return strict JSON only.',
+  );
+
+  const match = res.text.match(/\{[\s\S]*\}/);
+  let parsed: Record<string, unknown> | null = null;
+  if (match) {
+    try {
+      const obj = JSON.parse(match[0]);
+      if (obj && typeof obj === 'object') parsed = obj as Record<string, unknown>;
+    } catch {
+      // fallback
+    }
+  }
+  if (!parsed) {
+    throw new Error(`Model "${res.model}" could not parse the photo into JSON. Ensure a vision model (e.g. llama3.2-vision, qwen2.5vl, llava) is selected.`);
+  }
+
+  const rawStage = String(parsed.stageOrPhase || '').trim();
+  const matchedStage = params.availableStages.find((s) => s.toLowerCase() === rawStage.toLowerCase());
+
+  return {
+    title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim().slice(0, 90) : undefined,
+    stageOrPhase: matchedStage,
+    caption: typeof parsed.caption === 'string' && parsed.caption.trim() ? parsed.caption.trim().slice(0, 280) : undefined,
+    modelUsed: res.model,
   };
 }

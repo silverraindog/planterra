@@ -65,6 +65,8 @@ import { CameraCaptureModal } from './CameraCaptureModal';
 import { ReceiptViewerModal } from './ReceiptViewerModal';
 import { SimulatedReceiptModal } from './SimulatedReceiptModal';
 import { compressImage } from '../services/imageCompressionService';
+import { OllamaConfig, extractReceiptWithOllama } from '../services/ollamaService';
+import { ToastTone } from './FeedbackUI';
 
 interface BudgetExpenseTrackerProps {
   project: Project;
@@ -82,6 +84,9 @@ interface BudgetExpenseTrackerProps {
   onChangeBaseCurrency: (nextBase: CurrencyCode, convertExisting: boolean, conversionFactor: number) => void;
   onOpenAddMaterial: () => void;
   onOpenSettings?: () => void;
+  ollamaConfig?: OllamaConfig;
+  onOpenOllamaSettings?: () => void;
+  onNotify?: (message: string, tone?: ToastTone, title?: string) => void;
 }
 
 type ChartView = 'compare' | 'variance' | 'trend';
@@ -187,7 +192,7 @@ const SvgProgressBar: React.FC<{
       aria-label={label}
     >
       <rect x={0} y={0} width={100} height={height} rx={rx} className="fill-paper-200 dark:fill-stone-800" />
-      {clamped > 0 && <rect x={0} y={0} width={clamped} height={height} rx={rx} className={fillClass} />}
+      {clamped > 0 && <rect x={0} y={0} width={clamped} height={height} rx={rx} className={`${fillClass} pt-progress-svg-fill`} />}
       {clampedMarker !== null && (
         <line
           x1={clampedMarker}
@@ -239,6 +244,9 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
   onChangeBaseCurrency,
   onOpenAddMaterial,
   onOpenSettings,
+  ollamaConfig,
+  onOpenOllamaSettings,
+  onNotify,
 }) => {
   const isDark = theme === 'dark';
   const expenses = project.expenses || [];
@@ -334,6 +342,8 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
   // Expense form drawer & receipt/photo attachments
   const [expenseForm, setExpenseForm] = useState<ExpenseFormState | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [isExtractingReceipt, setIsExtractingReceipt] = useState(false);
+  const [receiptOcrMessage, setReceiptOcrMessage] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const ledgerRef = useRef<HTMLElement | null>(null);
   const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -405,6 +415,71 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
     } catch (err) {
       console.error('Failed to process image:', err);
       setFormError('Failed to process image. Please choose another file.');
+    }
+  };
+
+  const handleExtractReceiptOcr = async () => {
+    if (!expenseForm?.receiptImageUrl) return;
+    if (!ollamaConfig?.endpoint || !ollamaConfig?.selectedModel) {
+      setReceiptOcrMessage('Configure Local Ollama endpoint & a vision model in Settings to scan receipts offline.');
+      onOpenOllamaSettings?.();
+      return;
+    }
+    setIsExtractingReceipt(true);
+    setReceiptOcrMessage(null);
+    try {
+      const extracted = await extractReceiptWithOllama({
+        endpoint: ollamaConfig.endpoint,
+        model: ollamaConfig.selectedModel,
+        imageDataUrl: expenseForm.receiptImageUrl,
+        baseCurrency: config.baseCurrency,
+        availableCategories: allCategories,
+      });
+      setExpenseForm((prev) => {
+        if (!prev) return null;
+        const nextCurrency =
+          extracted.currency && isSupportedCurrency(extracted.currency)
+            ? (extracted.currency as CurrencyCode)
+            : prev.currency;
+        let nextRateStr = prev.exchangeRateToBase;
+        if (nextCurrency !== prev.currency) {
+          if (nextCurrency === config.baseCurrency) {
+            nextRateStr = '1';
+          } else {
+            const info = resolveConversionRate(
+              nextCurrency,
+              config.baseCurrency,
+              config.baseCurrency,
+              exchangeRates,
+              config.customRates
+            );
+            if (info) {
+              nextRateStr = info.rate.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+            }
+          }
+        }
+        return {
+          ...prev,
+          title: extracted.title || prev.title,
+          vendor: extracted.vendor || prev.vendor,
+          amount:
+            typeof extracted.amount === 'number' && Number.isFinite(extracted.amount) && extracted.amount > 0
+              ? String(extracted.amount)
+              : prev.amount,
+          currency: nextCurrency,
+          exchangeRateToBase: nextRateStr,
+          date: extracted.date && /^\d{4}-\d{2}-\d{2}$/.test(extracted.date) ? extracted.date : prev.date,
+          receiptRef: extracted.receiptRef || prev.receiptRef,
+          category: extracted.category || prev.category,
+          notes: extracted.notes ? (prev.notes ? `${prev.notes} | ${extracted.notes}` : extracted.notes) : prev.notes,
+        };
+      });
+      setReceiptOcrMessage('Extracted receipt fields via local Ollama Vision.');
+      onNotify?.('Populated expense details from receipt image.', 'success', 'Receipt Scanned');
+    } catch (err: any) {
+      setReceiptOcrMessage(err?.message || 'Vision extraction failed. Ensure your Ollama model supports images.');
+    } finally {
+      setIsExtractingReceipt(false);
     }
   };
 
@@ -1918,7 +1993,18 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                       <p className="text-xs text-stone-700 dark:text-stone-300 font-medium truncate">
                         {expenseForm.receiptRef ? `Ref: ${expenseForm.receiptRef}` : 'Receipt image attached'}
                       </p>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => void handleExtractReceiptOcr()}
+                          disabled={isExtractingReceipt}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline disabled:opacity-50"
+                          title="Extract total, vendor, date, and reference using Local Ollama Vision"
+                        >
+                          <Sparkles className={`w-3 h-3 ${isExtractingReceipt ? 'animate-spin' : ''}`} />
+                          <span>{isExtractingReceipt ? 'Scanning…' : 'Scan Receipt (Ollama)'}</span>
+                        </button>
+                        <span className="text-stone-400">·</span>
                         <button
                           type="button"
                           onClick={() =>
@@ -1943,7 +2029,7 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                                         receiptThumbUrl: undefined,
                                         receiptSource: undefined,
                                       }
-                                : null
+                                    : null
                                 ),
                             })
                           }
@@ -1954,7 +2040,8 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                         <span className="text-stone-400">·</span>
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            setReceiptOcrMessage(null);
                             setExpenseForm((prev) =>
                               prev
                                 ? {
@@ -1964,13 +2051,18 @@ export const BudgetExpenseTracker: React.FC<BudgetExpenseTrackerProps> = ({
                                     receiptSource: undefined,
                                   }
                                 : null
-                            )
-                          }
+                            );
+                          }}
                           className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline"
                         >
                           Remove
                         </button>
                       </div>
+                      {receiptOcrMessage && (
+                        <p className="text-[10px] text-amber-800 dark:text-amber-300 leading-snug">
+                          {receiptOcrMessage}
+                        </p>
+                      )}
                     </div>
                   </div>
                 ) : (

@@ -24,11 +24,196 @@
   }
 }
 
+@layer utilities {
+  @keyframes pt-bar-grow {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+
+  @keyframes pt-bar-shimmer {
+    0% {
+      transform: translateX(-100%);
+    }
+    100% {
+      transform: translateX(220%);
+    }
+  }
+
+  @keyframes pt-check-pop {
+    0% {
+      transform: scale(0.76);
+      opacity: 0.7;
+    }
+    55% {
+      transform: scale(1.18);
+      opacity: 1;
+    }
+    100% {
+      transform: scale(1);
+      opacity: 1;
+    }
+  }
+
+  @keyframes pt-task-complete-flash {
+    0% {
+      box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.35);
+    }
+    100% {
+      box-shadow: 0 0 0 6px rgba(16, 185, 129, 0);
+    }
+  }
+
+  .pt-progress-fill {
+    position: relative;
+    overflow: hidden;
+    transform-origin: left center;
+    will-change: width, transform;
+    transition:
+      width 560ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 300ms ease,
+      opacity 260ms ease;
+    animation: pt-bar-grow 620ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .pt-progress-fill-complete::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    width: 45%;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.32) 50%,
+      transparent 100%
+    );
+    animation: pt-bar-shimmer 2.1s cubic-bezier(0.4, 0, 0.2, 1) 1;
+    pointer-events: none;
+  }
+
+  .pt-progress-svg-fill {
+    transform-box: fill-box;
+    transform-origin: left center;
+    transition:
+      width 560ms cubic-bezier(0.22, 1, 0.36, 1),
+      x 560ms cubic-bezier(0.22, 1, 0.36, 1),
+      fill 300ms ease;
+    animation: pt-bar-grow 580ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .pt-milestone-marker {
+    transform-box: fill-box;
+    transform-origin: center;
+    transition:
+      fill 300ms ease,
+      stroke 260ms ease,
+      stroke-width 220ms ease,
+      transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  .pt-milestone-marker-done {
+    animation: pt-check-pop 380ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  .pt-check-btn {
+    transition:
+      transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 220ms ease,
+      background-color 220ms ease,
+      box-shadow 220ms ease;
+  }
+
+  .pt-check-btn:active {
+    transform: scale(0.88);
+  }
+
+  .pt-check-pop {
+    animation: pt-check-pop 340ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  .pt-task-card {
+    transition:
+      background-color 260ms ease,
+      border-color 260ms ease,
+      opacity 280ms ease,
+      box-shadow 260ms ease,
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .pt-task-card-done {
+    animation: pt-task-complete-flash 480ms ease-out;
+  }
+
+  .pt-task-title {
+    transition: color 260ms ease, text-decoration-color 280ms ease, opacity 260ms ease;
+    text-decoration-line: line-through;
+    text-decoration-thickness: 1.5px;
+    text-decoration-color: transparent;
+  }
+
+  .pt-task-title-done {
+    text-decoration-color: currentColor;
+  }
+
+  .pt-delay-1 {
+    animation-delay: 80ms;
+  }
+
+  .pt-delay-2 {
+    animation-delay: 160ms;
+  }
+
+  .pt-delay-3 {
+    animation-delay: 240ms;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
 }
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+
+  .pt-no-print {
+    display: none !important;
+  }
+
+  .pt-print-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .pt-print-sheet {
+    max-width: 100% !important;
+    max-height: none !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  .pt-print-body {
+    overflow: visible !important;
+    padding: 8px 0 !important;
+  }
+}
+

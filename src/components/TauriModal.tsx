@@ -83,46 +83,31 @@ mod db;
 mod mcp_server;
 mod rig_agent;
 
-use db::{Database, ProjectRecord};
-use mcp_server::{JsonRpcRequest, JsonRpcResponse, RustMcpServer};
+use db::Database;
+use mcp_server::RustMcpServer;
 use rig_agent::RigManager;
+use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::State;
 
 struct AppState {
     db: Mutex<Option<Database>>,
     mcp: Mutex<RustMcpServer>,
     rig: Mutex<RigManager>,
+    app_dir: PathBuf,
 }
 
 #[tauri::command]
-fn save_project_native(project: ProjectRecord, state: State<'_, AppState>) -> Result<String, String> {
-    let db_guard = state.db.lock().map_err(|e| e.to_string())?;
-    if let Some(ref db) = *db_guard {
-        db.save_project(&project).map_err(|e| e.to_string())?;
-        Ok("Project saved to native rusqlite database".into())
-    } else {
-        Err("Database not initialized".into())
-    }
+fn save_sqlite_blob_native(base64_data: String, state: tauri::State<'_, AppState>) -> Result<String, String> {
+    let bytes = decode_base64(&base64_data)?;
+    let target = state.app_dir.join("planterra.sqlite");
+    std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
+    Ok(target.to_string_lossy().into_owned())
 }
 
-fn main() {
-    tauri::Builder::default()
-        .manage(AppState {
-            db: Mutex::new(Database::new("planterra.sqlite".into()).ok()),
-            mcp: Mutex::new(RustMcpServer::new()),
-            rig: Mutex::new(RigManager::new()),
-        })
-        .invoke_handler(tauri::generate_handler![
-            save_project_native,
-            load_projects_native,
-            delete_project_native,
-            call_rust_mcp,
-            call_rig_agent
-        ])
-        .run(tauri::generate_context!())
-        .expect("error running PlanTerra Tauri app");
-}`,
+// Commands registered in Builder:
+// save_project_native, load_projects_native, delete_project_native,
+// save_sqlite_blob_native, load_sqlite_blob_native, fetch_web_url_native,
+// call_rust_mcp, call_rig_agent, ollama_health_check, ollama_list_models, ollama_generate (text + vision)`,
     mcp: `// src-tauri/src/mcp_server.rs
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

@@ -22,7 +22,9 @@ import {
   Redo2,
   Menu,
   X,
-  Copy
+  Copy,
+  CalendarClock,
+  ShoppingCart,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 
@@ -53,6 +55,10 @@ interface HeaderProps {
   canRedo?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
+  onOpenAgendaModal?: () => void;
+  urgentAgendaCount?: number;
+  onOpenShoppingListModal?: () => void;
+  neededShoppingCount?: number;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -82,6 +88,10 @@ export const Header: React.FC<HeaderProps> = ({
   canRedo = false,
   onUndo,
   onRedo,
+  onOpenAgendaModal,
+  urgentAgendaCount = 0,
+  onOpenShoppingListModal,
+  neededShoppingCount = 0,
 }) => {
   const [showProjectsDropdown, setShowProjectsDropdown] = useState(false);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
@@ -239,6 +249,42 @@ export const Header: React.FC<HeaderProps> = ({
                 <Redo2 className="w-3.5 h-3.5" />
               </button>
             </div>
+          )}
+
+          {/* Today & This Week Agenda */}
+          {onOpenAgendaModal && (
+            <button
+              type="button"
+              onClick={onOpenAgendaModal}
+              title="Today & This Week Cross-Project Agenda"
+              className="hidden md:flex items-center gap-1.5 bg-white hover:bg-paper-200/70 dark:bg-stone-800 dark:hover:bg-stone-700/80 border border-paper-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 text-xs px-2.5 py-1.5 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <CalendarClock className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span>Agenda</span>
+              {urgentAgendaCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 font-mono text-[10px] font-bold">
+                  {urgentAgendaCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          {/* Store Shopping List */}
+          {onOpenShoppingListModal && (
+            <button
+              type="button"
+              onClick={onOpenShoppingListModal}
+              title="Printable Store-Ready BOM Shopping List"
+              className="hidden xl:flex items-center gap-1.5 bg-white hover:bg-paper-200/70 dark:bg-stone-800 dark:hover:bg-stone-700/80 border border-paper-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 text-xs px-2.5 py-1.5 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <ShoppingCart className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span>Shop List</span>
+              {neededShoppingCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-paper-200 dark:bg-stone-900 text-stone-700 dark:text-stone-300 font-mono text-[10px] font-bold">
+                  {neededShoppingCount}
+                </span>
+              )}
+            </button>
           )}
 
           {/* Portfolio Overview Button */}
@@ -500,6 +546,36 @@ export const Header: React.FC<HeaderProps> = ({
               >
                 <Redo2 className="w-3.5 h-3.5 text-stone-600 dark:text-stone-400" />
                 <span>Redo</span>
+              </button>
+            )}
+            {onOpenAgendaModal && (
+              <button
+                type="button"
+                onClick={() => { onOpenAgendaModal(); setShowMobileMenu(false); }}
+                className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700"
+              >
+                <span className="flex items-center gap-2">
+                  <CalendarClock className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <span>Today Agenda</span>
+                </span>
+                {urgentAgendaCount > 0 && (
+                  <span className="text-[10px] font-mono font-bold text-amber-700 dark:text-amber-300">{urgentAgendaCount}</span>
+                )}
+              </button>
+            )}
+            {onOpenShoppingListModal && (
+              <button
+                type="button"
+                onClick={() => { onOpenShoppingListModal(); setShowMobileMenu(false); }}
+                className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700"
+              >
+                <span className="flex items-center gap-2">
+                  <ShoppingCart className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>Shop List</span>
+                </span>
+                {neededShoppingCount > 0 && (
+                  <span className="text-[10px] font-mono font-bold text-stone-600 dark:text-stone-300">{neededShoppingCount}</span>
+                )}
               </button>
             )}
             {onOpenPortfolioModal && (

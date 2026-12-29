@@ -277,6 +277,35 @@ export async function generateProjectWithAI(
   );
 }
 
+export interface SyncedMcpSkillPayload {
+  id: string;
+  title: string;
+  url: string;
+  projectName?: string;
+  scope: 'global' | 'project';
+  tags: string[];
+  overview: string;
+  howToSteps: string[];
+  ambiguousNotes: string[];
+  markdown: string;
+  updatedAt: string;
+}
+
+let localSkillsCacheForMcp: SyncedMcpSkillPayload[] = [];
+
+export async function syncCachedSkillsToMcpServer(skills: SyncedMcpSkillPayload[]): Promise<void> {
+  localSkillsCacheForMcp = skills;
+  try {
+    await fetch('/api/mcp/skills-sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ skills }),
+    });
+  } catch {
+    // Non-fatal in standalone/desktop builds where local Express server isn't running
+  }
+}
+
 export async function fetchMCPTools(): Promise<{ tools: MCPToolDef[]; server: any }> {
   const res = await fetch('/api/mcp/tools');
   const parsed = await safeReadJson<{ tools: MCPToolDef[]; server: any }>(res);
@@ -347,6 +376,48 @@ export async function callMCPMethod(method: string, params: unknown = {}): Promi
           },
         ],
         forecast,
+      };
+    }
+    if (callParams.name === 'list_cached_skills') {
+      const args = callParams.arguments && typeof callParams.arguments === 'object' ? callParams.arguments : {};
+      const tagFilter = typeof args.tag === 'string' ? args.tag.trim().toLowerCase() : '';
+      const scopeFilter = typeof args.scope === 'string' ? args.scope.trim().toLowerCase() : 'all';
+      const matched = localSkillsCacheForMcp.filter((s) => {
+        if (scopeFilter === 'global' && s.scope !== 'global') return false;
+        if (scopeFilter === 'project' && s.scope !== 'project') return false;
+        if (tagFilter && !s.tags.some((t) => t.toLowerCase() === tagFilter)) return false;
+        return true;
+      });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: matched.length
+              ? matched.map((s) => `• ${s.title} [${s.scope}] (${s.tags.join(', ') || 'untagged'})`).join('\n')
+              : 'No cached SKILL.md documents matched.',
+          },
+        ],
+        skills: matched,
+      };
+    }
+    if (callParams.name === 'search_cached_skills') {
+      const args = callParams.arguments && typeof callParams.arguments === 'object' ? callParams.arguments : {};
+      const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+      const terms = query.split(/\s+/).filter(Boolean);
+      const matched = localSkillsCacheForMcp.filter((s) => {
+        const hay = `${s.title} ${s.overview} ${s.tags.join(' ')} ${s.howToSteps.join(' ')} ${s.markdown}`.toLowerCase();
+        return terms.every((t) => hay.includes(t));
+      });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: matched.length
+              ? matched.map((s) => `### ${s.title}\n${s.overview}`).join('\n\n')
+              : `No cached SKILL.md documents matched "${query}".`,
+          },
+        ],
+        matches: matched,
       };
     }
   }
@@ -446,10 +517,27 @@ export interface ProjectRefinementResult {
   }>;
 }
 
+export interface SkillContextExcerpt {
+  title: string;
+  overview: string;
+  howToSteps?: string[];
+  ambiguousNotes?: string[];
+}
+
 async function refineProjectViaOllama(
-  params: { project: Project; focus: string; instruction: string },
+  params: { project: Project; focus: string; instruction: string; skillContext?: SkillContextExcerpt[] },
   ollamaConfig: OllamaConfig,
 ): Promise<ProjectRefinementResult> {
+  const skillBlock = (params.skillContext || [])
+    .slice(0, 4)
+    .map(
+      (s, idx) =>
+        `SKILL #${idx + 1}: ${s.title}\nOverview: ${s.overview.slice(0, 400)}${
+          s.howToSteps?.length ? `\nSteps:\n${s.howToSteps.slice(0, 6).map((st) => `- ${st}`).join('\n')}` : ''
+        }`,
+    )
+    .join('\n\n');
+
   const prompt = `Suggest practical additions to expand this project plan. Reply with pure valid JSON only:
 {
   "rationale": "short explanation",
@@ -464,7 +552,7 @@ async function refineProjectViaOllama(
 Project: ${params.project.name} (${params.project.category})
 Hemisphere: ${params.project.hemisphere}
 Focus: ${params.focus}
-Instruction: ${params.instruction}`;
+Instruction: ${params.instruction}${skillBlock ? `\n\nReference SKILL.md Context:\n${skillBlock}` : ''}`;
 
   const result = await promptOllamaModel(
     ollamaConfig.endpoint,
@@ -493,6 +581,7 @@ export async function refineProjectWithAI(
     project: Project;
     focus: string;
     instruction: string;
+    skillContext?: SkillContextExcerpt[];
   },
   ollamaConfig?: OllamaConfig,
 ): Promise<ProjectRefinementResult> {

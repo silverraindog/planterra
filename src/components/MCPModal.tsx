@@ -151,6 +151,10 @@ export const MCPModal: React.FC<MCPModalProps> = ({ isOpen, onClose }) => {
                     setParamInput('{\n  "query": "wildlife pond marginal plants"\n}');
                   } else if (e.target.value === 'generate_seasonal_schedule') {
                     setParamInput('{\n  "timezone": "Europe/London",\n  "hemisphere": "Northern"\n}');
+                  } else if (e.target.value === 'list_cached_skills') {
+                    setParamInput('{\n  "scope": "all"\n}');
+                  } else if (e.target.value === 'search_cached_skills') {
+                    setParamInput('{\n  "query": "solar",\n  "limit": 5\n}');
                   } else {
                     setParamInput('{\n  "action": "status"\n}');
                   }

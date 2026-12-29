@@ -278,7 +278,7 @@ export const MaintenanceKanbanBoard: React.FC<MaintenanceKanbanBoardProps> = ({
                 y="0"
                 width={totals.completedWidth}
                 height="6"
-                className="fill-emerald-600 dark:fill-emerald-500 transition-all duration-300"
+                className="fill-emerald-600 dark:fill-emerald-500 pt-progress-svg-fill"
               />
             )}
             {totals.inProgressWidth > 0 && (
@@ -287,7 +287,7 @@ export const MaintenanceKanbanBoard: React.FC<MaintenanceKanbanBoardProps> = ({
                 y="0"
                 width={totals.inProgressWidth}
                 height="6"
-                className="fill-amber-500 dark:fill-amber-400 transition-all duration-300"
+                className="fill-amber-500 dark:fill-amber-400 pt-progress-svg-fill"
               />
             )}
           </svg>
@@ -418,11 +418,11 @@ export const MaintenanceKanbanBoard: React.FC<MaintenanceKanbanBoardProps> = ({
                         draggable
                         onDragStart={(e) => handleDragStart(e, task.id)}
                         onDragEnd={clearDragState}
-                        className={`group rounded-xl border transition-all duration-150 cursor-grab active:cursor-grabbing ${
+                        className={`group rounded-xl border pt-task-card cursor-grab active:cursor-grabbing ${
                           isDragging
                             ? 'opacity-40 scale-[0.98] border-dashed border-stone-400 dark:border-stone-600 bg-paper-50/70 dark:bg-stone-900/50'
                             : isCompleted
-                              ? 'bg-paper-50/65 dark:bg-stone-900/55 border-paper-300/80 dark:border-stone-800/90 hover:border-stone-400/70 dark:hover:border-stone-700'
+                              ? 'bg-paper-50/65 dark:bg-stone-900/55 border-paper-300/80 dark:border-stone-800/90 hover:border-stone-400/70 dark:hover:border-stone-700 pt-task-card-done'
                               : 'bg-white dark:bg-stone-900 border-paper-300 dark:border-stone-700/80 hover:border-stone-400 dark:hover:border-stone-500/80 shadow-xs dark:shadow-sm'
                         }`}
                       >
@@ -439,23 +439,23 @@ export const MaintenanceKanbanBoard: React.FC<MaintenanceKanbanBoardProps> = ({
                               onClick={() => onToggleTask(task.id)}
                               title={isCompleted ? 'Mark task as To Do' : 'Mark task as Completed'}
                               aria-label={isCompleted ? `Mark "${task.title}" as To Do` : `Mark "${task.title}" as Completed`}
-                              className={`mt-0.5 shrink-0 transition-colors ${
+                              className={`mt-0.5 shrink-0 pt-check-btn rounded-full ${
                                 isCompleted
                                   ? 'text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300'
                                   : 'text-stone-500 hover:text-emerald-600 dark:hover:text-emerald-400'
                               }`}
                             >
                               {isCompleted ? (
-                                <CheckCircle2 className="w-4 h-4" />
+                                <CheckCircle2 className="w-4 h-4 pt-check-pop" />
                               ) : (
                                 <Circle className="w-4 h-4" />
                               )}
                             </button>
 
                             <h4
-                              className={`text-xs font-semibold leading-snug flex-1 min-w-0 ${
+                              className={`text-xs font-semibold leading-snug flex-1 min-w-0 pt-task-title ${
                                 isCompleted
-                                  ? 'line-through text-stone-500 dark:text-stone-400'
+                                  ? 'pt-task-title-done text-stone-500 dark:text-stone-400'
                                   : 'text-stone-900 dark:text-stone-100'
                               }`}
                             >

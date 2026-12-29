@@ -19,7 +19,7 @@ import {
   uploadSQLiteToGoogleDrive,
   uploadProjectReportToDrive,
   downloadSQLiteFromDrive,
-  inspectDriveSQLiteBackup,
+  inspectDriveSQLiteBackupFull,
   computeBackupDiff,
   applyBackupMerge,
   saveLastBackupAt,
@@ -27,8 +27,12 @@ import {
   BackupMergeChoice,
   DriveFileItem
 } from '../services/googleDriveService';
-import { saveProjectToSQLite } from '../services/sqliteService';
-import { Project, normalizeBudgetConfig } from '../types/project';
+import {
+  saveProjectToSQLite,
+  saveGlobalSkillToSQLite,
+  saveInstructionProfilesToSQLite,
+} from '../services/sqliteService';
+import { LocalInstructionProfile, Project, ResearchGuide, normalizeBudgetConfig } from '../types/project';
 import { getCachedExchangeRates, resolveConversionRate } from '../services/currencyService';
 import { ResolvedRegion } from '../services/regionService';
 
@@ -47,6 +51,11 @@ interface GoogleDriveModalProps {
   lastBackupAt?: string | null;
   onBackupCompleted?: (iso: string) => void;
   onProjectsMerged?: (merged: Project[], importedCount: number) => void;
+  onGlobalDataMerged?: (data: {
+    globalSkills?: ResearchGuide[];
+    profiles?: LocalInstructionProfile[];
+    activeProfileId?: string | null;
+  }) => void;
 }
 
 export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
@@ -64,6 +73,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
   lastBackupAt = null,
   onBackupCompleted,
   onProjectsMerged,
+  onGlobalDataMerged,
 }) => {
   const [files, setFiles] = useState<DriveFileItem[]>([]);
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
@@ -73,6 +83,10 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
     file: DriveFileItem;
     entries: BackupDiffEntry[];
     choices: Record<string, BackupMergeChoice>;
+    globalSkills: ResearchGuide[];
+    profiles: LocalInstructionProfile[];
+    activeProfileId: string | null;
+    mergeGlobalData: boolean;
   } | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -199,13 +213,21 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const remoteProjects = await inspectDriveSQLiteBackup(file.id);
-      const entries = computeBackupDiff(localProjects, remoteProjects);
+      const full = await inspectDriveSQLiteBackupFull(file.id);
+      const entries = computeBackupDiff(localProjects, full.projects);
       const choices: Record<string, BackupMergeChoice> = {};
       for (const entry of entries) {
         choices[entry.projectId] = entry.defaultChoice;
       }
-      setMergePreview({ file, entries, choices });
+      setMergePreview({
+        file,
+        entries,
+        choices,
+        globalSkills: full.globalSkills,
+        profiles: full.profiles,
+        activeProfileId: full.activeProfileId,
+        mergeGlobalData: full.globalSkills.length > 0 || full.profiles.length > 0,
+      });
     } catch (err: any) {
       setErrorMessage(err?.message || 'Unable to inspect backup file from Google Drive.');
     } finally {
@@ -225,10 +247,26 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
       for (const proj of toSave) {
         await saveProjectToSQLite(proj);
       }
+      if (mergePreview.mergeGlobalData) {
+        for (const skill of mergePreview.globalSkills) {
+          await saveGlobalSkillToSQLite(skill);
+        }
+        if (mergePreview.profiles.length > 0) {
+          const nextActive = mergePreview.activeProfileId || mergePreview.profiles[0].id;
+          await saveInstructionProfilesToSQLite(mergePreview.profiles, nextActive);
+        }
+        if (mergePreview.globalSkills.length > 0 || mergePreview.profiles.length > 0) {
+          onGlobalDataMerged?.({
+            globalSkills: mergePreview.globalSkills,
+            profiles: mergePreview.profiles,
+            activeProfileId: mergePreview.activeProfileId,
+          });
+        }
+      }
       setMergePreview(null);
       setStatusMessage(
-        importedCount > 0
-          ? `Merged ${importedCount} project${importedCount === 1 ? '' : 's'} from Google Drive into your local workspace.`
+        importedCount > 0 || (mergePreview.mergeGlobalData && (mergePreview.globalSkills.length > 0 || mergePreview.profiles.length > 0))
+          ? `Merged ${importedCount} project${importedCount === 1 ? '' : 's'}${mergePreview.mergeGlobalData && (mergePreview.globalSkills.length > 0 || mergePreview.profiles.length > 0) ? ' plus shared skills & Ollama profiles' : ''} from Google Drive.`
           : 'No remote changes were selected to merge.',
       );
       onProjectsMerged?.(mergedAll, importedCount);
@@ -480,6 +518,23 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
                   );
                 })}
               </div>
+              {(mergePreview.globalSkills.length > 0 || mergePreview.profiles.length > 0) && (
+                <label className="flex items-center gap-2 px-3 py-2 rounded-lg border border-paper-300 dark:border-stone-800 bg-white dark:bg-stone-900 text-[11px] text-stone-800 dark:text-stone-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mergePreview.mergeGlobalData}
+                    onChange={(e) =>
+                      setMergePreview((prev) =>
+                        prev ? { ...prev, mergeGlobalData: e.target.checked } : null,
+                      )
+                    }
+                    className="accent-emerald-600"
+                  />
+                  <span>
+                    Also import shared library ({mergePreview.globalSkills.length} global skill{mergePreview.globalSkills.length === 1 ? '' : 's'}, {mergePreview.profiles.length} Ollama instruction profile{mergePreview.profiles.length === 1 ? '' : 's'})
+                  </span>
+                </label>
+              )}
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"

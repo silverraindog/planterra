@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { Project, ProjectIdea, addDaysIso, createDefaultBudgetConfig, createDefaultTimeline, normalizeBudgetConfig, toLocalIsoDate } from './types/project';
+import { Project, ProjectIdea, ResearchGuide, LocalInstructionProfile, addDaysIso, createDefaultBudgetConfig, createDefaultTimeline, normalizeBudgetConfig, toLocalIsoDate } from './types/project';
 import { Header } from './components/Header';
 import { ProjectTabs } from './components/ProjectTabs';
 import { NewProjectModal } from './components/NewProjectModal';
@@ -13,7 +13,15 @@ import { SQLiteModal } from './components/SQLiteModal';
 import { PortfolioOverviewModal } from './components/PortfolioOverviewModal';
 import { CommandPaletteModal, JumpTab } from './components/CommandPaletteModal';
 import { AIRefineModal } from './components/AIRefineModal';
+import { TodayAgendaModal } from './components/TodayAgendaModal';
+import { ShoppingListModal } from './components/ShoppingListModal';
 import { ConfirmDialog, ConfirmDialogOptions, ToastContainer, ToastItem, ToastTone } from './components/FeedbackUI';
+import {
+  AgendaItem,
+  buildCrossProjectAgenda,
+  deriveCompletedGuideStepsFromTimeline,
+  toggleGuideStepWithTimeline,
+} from './services/plannerToolsService';
 import {
   ProjectTemplateDefinition,
   duplicateProject,
@@ -24,7 +32,12 @@ import {
   initSQLite,
   getAllProjectsFromSQLite,
   saveProjectToSQLite,
-  deleteProjectFromSQLite
+  deleteProjectFromSQLite,
+  getGlobalSkillsFromSQLite,
+  saveGlobalSkillToSQLite,
+  deleteGlobalSkillFromSQLite,
+  getInstructionProfilesFromSQLite,
+  saveInstructionProfilesToSQLite,
 } from './services/sqliteService';
 import {
   RegionPreferences,
@@ -34,7 +47,13 @@ import {
   resolveRegion,
   saveRegionPreferences,
 } from './services/regionService';
-import { generateProjectWithAI, GenerateProjectParams } from './services/geminiService';
+import { generateProjectWithAI, GenerateProjectParams, syncCachedSkillsToMcpServer } from './services/geminiService';
+import {
+  loadInstructionProfiles,
+  saveInstructionProfiles as saveInstructionProfilesToStorage,
+  loadActiveInstructionProfileId,
+  saveActiveInstructionProfileId,
+} from './services/researchService';
 import { initAuth, googleSignIn, logout } from './services/authService';
 import {
   uploadSQLiteToGoogleDrive,
@@ -44,7 +63,7 @@ import {
   saveLastBackupAt,
 } from './services/googleDriveService';
 import { User } from 'firebase/auth';
-import { Sparkles, Plus, Download, ExternalLink, GitBranch, X } from 'lucide-react';
+import { Sparkles, Plus, Download, ExternalLink, GitBranch, X, RefreshCw } from 'lucide-react';
 import {
   APP_VERSION,
   GitHubLatestRelease,
@@ -62,6 +81,7 @@ import {
 } from './services/ollamaService';
 
 const THEME_STORAGE_KEY = 'planterra_theme';
+const DISMISSED_UPDATE_TAG_KEY = 'planterra_dismissed_update_tag';
 export type AppTheme = 'dark' | 'light';
 
 export default function App() {
@@ -150,7 +170,15 @@ export default function App() {
   const [isPortfolioModalOpen, setIsPortfolioModalOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isRefineModalOpen, setIsRefineModalOpen] = useState(false);
+  const [isAgendaModalOpen, setIsAgendaModalOpen] = useState(false);
+  const [isShoppingListOpen, setIsShoppingListOpen] = useState(false);
   const [refineInitialPrompt, setRefineInitialPrompt] = useState<string | undefined>(undefined);
+  const [refineInitialSkillIds, setRefineInitialSkillIds] = useState<string[] | undefined>(undefined);
+  const [globalSkills, setGlobalSkills] = useState<ResearchGuide[]>([]);
+  const [instructionProfiles, setInstructionProfiles] = useState<LocalInstructionProfile[]>(() => loadInstructionProfiles());
+  const [activeInstructionProfileId, setActiveInstructionProfileId] = useState<string>(() =>
+    loadActiveInstructionProfileId(loadInstructionProfiles())
+  );
   const [requestedTab, setRequestedTab] = useState<{ tab: JumpTab; nonce: number } | null>(null);
   const [settingsSection, setSettingsSection] = useState<'region' | 'ollama' | 'github'>('region');
   const [githubRepo, setGithubRepo] = useState<string>(() => loadGitHubRepo());
@@ -158,10 +186,18 @@ export default function App() {
   const [ollamaModels, setOllamaModels] = useState<OllamaModelInfo[]>([]);
   const [footerBadgeFailed, setFooterBadgeFailed] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<GitHubLatestRelease | null>(null);
-  const [dismissedUpdateTag, setDismissedUpdateTag] = useState<string | null>(null);
+  const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
+  const [dismissedUpdateTag, setDismissedUpdateTag] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(DISMISSED_UPDATE_TAG_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [autoBackupEnabled, setAutoBackupEnabled] = useState<boolean>(() => loadAutoBackupEnabled());
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(() => loadLastBackupAt());
   const autoBackupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const notifiedUpdateTagRef = useRef<string | null>(null);
 
   // Per-project Undo / Redo History Stacks (capped at 40 snapshots each)
   const [historyMap, setHistoryMap] = useState<Record<string, { past: Project[]; future: Project[] }>>({});
@@ -227,29 +263,88 @@ export default function App() {
   const [isSyncingDrive, setIsSyncingDrive] = useState(false);
   const [driveSyncSuccess, setDriveSyncSuccess] = useState<string | null>(null);
 
+  const handleDismissUpdate = useCallback((tag: string) => {
+    setDismissedUpdateTag(tag);
+    try {
+      localStorage.setItem(DISMISSED_UPDATE_TAG_KEY, tag);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const recommendedUpdateAsset = useMemo(() => {
+    if (!availableUpdate?.assets?.length) return null;
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
+    const isMac = ua.includes('mac');
+    const isWin = ua.includes('win');
+    const isLinux = ua.includes('linux');
+    const assets = availableUpdate.assets;
+    if (isMac) {
+      return assets.find((a) => /\.dmg$/i.test(a.name)) || assets.find((a) => /\.app\.tar\.gz$/i.test(a.name)) || null;
+    }
+    if (isWin) {
+      return assets.find((a) => /\.exe$/i.test(a.name)) || assets.find((a) => /\.msi$/i.test(a.name)) || null;
+    }
+    if (isLinux) {
+      return assets.find((a) => /\.appimage$/i.test(a.name)) || assets.find((a) => /\.deb$/i.test(a.name)) || assets.find((a) => /\.rpm$/i.test(a.name)) || null;
+    }
+    return null;
+  }, [availableUpdate]);
+
+  const checkForUpdates = useCallback(
+    async (manual = false) => {
+      if (!githubRepo) {
+        setAvailableUpdate(null);
+        if (manual) openSettingsTo('github');
+        return;
+      }
+      if (manual) setIsCheckingUpdates(true);
+      try {
+        const rel = await fetchLatestGitHubRelease(githubRepo);
+        if (compareSemver(rel.tagName, APP_VERSION) > 0) {
+          setAvailableUpdate(rel);
+          if (manual) {
+            setDismissedUpdateTag(null);
+            try {
+              localStorage.removeItem(DISMISSED_UPDATE_TAG_KEY);
+            } catch {
+              // Ignore storage errors
+            }
+          }
+          if (manual || (dismissedUpdateTag !== rel.tagName && notifiedUpdateTagRef.current !== rel.tagName)) {
+            notifiedUpdateTagRef.current = rel.tagName;
+            notify(
+              `PlanTerra ${rel.tagName} is available (you are on v${APP_VERSION}).`,
+              'info',
+              'Update Available',
+              6000
+            );
+          }
+        } else {
+          setAvailableUpdate(null);
+          if (manual) {
+            notify(`You are up to date on PlanTerra v${APP_VERSION}.`, 'success', 'No Updates Found');
+          }
+        }
+      } catch (err: any) {
+        if (manual) {
+          notify(err?.message || 'Unable to check GitHub releases right now.', 'error', 'Update Check Failed');
+        }
+      } finally {
+        if (manual) setIsCheckingUpdates(false);
+      }
+    },
+    [githubRepo, dismissedUpdateTag, notify, openSettingsTo]
+  );
+
   // Check for newer GitHub release when a repository is configured
   useEffect(() => {
     if (!githubRepo) {
       setAvailableUpdate(null);
       return;
     }
-    let cancelled = false;
-    fetchLatestGitHubRelease(githubRepo)
-      .then((rel) => {
-        if (cancelled) return;
-        if (compareSemver(rel.tagName, APP_VERSION) > 0) {
-          setAvailableUpdate(rel);
-        } else {
-          setAvailableUpdate(null);
-        }
-      })
-      .catch(() => {
-        // Silent background check — offline or rate-limited environments stay quiet
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [githubRepo]);
+    void checkForUpdates(false);
+  }, [githubRepo, checkForUpdates]);
 
   const handleToggleAutoBackup = useCallback((enabled: boolean) => {
     setAutoBackupEnabled(enabled);
@@ -317,7 +412,30 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // 2. Initialize SQLite & Load Saved Projects
+  const handleGlobalDataMerged = useCallback(
+    (data: {
+      globalSkills?: ResearchGuide[];
+      profiles?: LocalInstructionProfile[];
+      activeProfileId?: string | null;
+    }) => {
+      if (data.globalSkills) {
+        setGlobalSkills(data.globalSkills);
+      }
+      if (data.profiles && data.profiles.length > 0) {
+        setInstructionProfiles(data.profiles);
+        saveInstructionProfilesToStorage(data.profiles);
+        const nextActiveId =
+          data.activeProfileId && data.profiles.some((p) => p.id === data.activeProfileId)
+            ? data.activeProfileId
+            : data.profiles[0].id;
+        setActiveInstructionProfileId(nextActiveId);
+        saveActiveInstructionProfileId(nextActiveId);
+      }
+    },
+    []
+  );
+
+  // 2. Initialize SQLite & Load Saved Projects, Global Skills, and Instruction Profiles
   useEffect(() => {
     async function loadData() {
       try {
@@ -332,6 +450,27 @@ export default function App() {
           setProjects([initialProject]);
           setActiveProjectId(initialProject.id);
         }
+
+        const savedSkills = await getGlobalSkillsFromSQLite();
+        setGlobalSkills(savedSkills);
+
+        const savedProfiles = await getInstructionProfilesFromSQLite();
+        if (savedProfiles.profiles.length > 0) {
+          setInstructionProfiles(savedProfiles.profiles);
+          saveInstructionProfilesToStorage(savedProfiles.profiles);
+          const resolvedActiveId =
+            savedProfiles.activeProfileId && savedProfiles.profiles.some((p) => p.id === savedProfiles.activeProfileId)
+              ? savedProfiles.activeProfileId
+              : savedProfiles.profiles[0].id;
+          setActiveInstructionProfileId(resolvedActiveId);
+          saveActiveInstructionProfileId(resolvedActiveId);
+        } else {
+          const localList = loadInstructionProfiles();
+          const localActive = loadActiveInstructionProfileId(localList);
+          setInstructionProfiles(localList);
+          setActiveInstructionProfileId(localActive);
+          await saveInstructionProfilesToSQLite(localList, localActive);
+        }
       } catch (err) {
         console.error('Failed to init SQLite data:', err);
       } finally {
@@ -340,6 +479,58 @@ export default function App() {
     }
     loadData();
   }, []);
+
+  // Keep MCP server skill index synced with project + global cached SKILL.md docs
+  useEffect(() => {
+    if (isLoading) return;
+    const byId = new Map<string, {
+      id: string;
+      title: string;
+      url: string;
+      projectName?: string;
+      scope: 'global' | 'project';
+      tags: string[];
+      overview: string;
+      howToSteps: string[];
+      ambiguousNotes: string[];
+      markdown: string;
+      updatedAt: string;
+    }>();
+    for (const g of globalSkills) {
+      byId.set(g.id, {
+        id: g.id,
+        title: g.title,
+        url: g.url,
+        scope: 'global',
+        tags: g.tags || [],
+        overview: g.overview,
+        howToSteps: g.howToSteps || [],
+        ambiguousNotes: g.ambiguousNotes || [],
+        markdown: g.markdown,
+        updatedAt: g.updatedAt,
+      });
+    }
+    for (const p of projects) {
+      for (const d of p.researchDocs || []) {
+        if (!byId.has(d.id)) {
+          byId.set(d.id, {
+            id: d.id,
+            title: d.title,
+            url: d.url,
+            projectName: p.name,
+            scope: 'project',
+            tags: d.tags || [],
+            overview: d.overview,
+            howToSteps: d.howToSteps || [],
+            ambiguousNotes: d.ambiguousNotes || [],
+            markdown: d.markdown,
+            updatedAt: d.updatedAt,
+          });
+        }
+      }
+    }
+    void syncCachedSkillsToMcpServer(Array.from(byId.values()));
+  }, [projects, globalSkills, isLoading]);
 
   const activeProject = projects.find(p => p.id === activeProjectId) || projects[0] || null;
 
@@ -475,11 +666,60 @@ export default function App() {
   );
 
   const handleOpenRefineWithIdea = useCallback((idea: ProjectIdea) => {
+    setRefineInitialSkillIds(undefined);
     setRefineInitialPrompt(
       `Incorporate the idea "${idea.title}" into this project (${idea.description}). Suggest practical components, materials, construction steps, maintenance tasks, or risks to make it build-ready.`
     );
     setIsRefineModalOpen(true);
   }, []);
+
+  const handleOpenRefineWithSkill = useCallback((doc: ResearchGuide) => {
+    setRefineInitialSkillIds([doc.id]);
+    setRefineInitialPrompt(
+      `Apply insights and practical steps from the cached skill "${doc.title}" to expand this project with concrete steps, materials, tasks, or safety notes.`
+    );
+    setIsRefineModalOpen(true);
+  }, []);
+
+  const handleToggleGlobalSkill = useCallback(
+    async (doc: ResearchGuide, share: boolean) => {
+      try {
+        if (share) {
+          await saveGlobalSkillToSQLite(doc);
+          setGlobalSkills((prev) => {
+            const exists = prev.some((g) => g.id === doc.id);
+            return exists ? prev.map((g) => (g.id === doc.id ? doc : g)) : [doc, ...prev];
+          });
+          notify(`Shared "${doc.title}" to the global skill library.`, 'success', 'Global Skill Saved');
+        } else {
+          await deleteGlobalSkillFromSQLite(doc.id);
+          setGlobalSkills((prev) => prev.filter((g) => g.id !== doc.id));
+          notify(`Removed "${doc.title}" from the global skill library.`, 'info', 'Unshared');
+        }
+        scheduleAutoBackup();
+      } catch (err) {
+        console.error('Failed to update global skill in SQLite:', err);
+        notify('Could not update global skill library.', 'error', 'SQLite Error');
+      }
+    },
+    [notify, scheduleAutoBackup]
+  );
+
+  const handleSaveInstructionProfiles = useCallback(
+    async (profiles: LocalInstructionProfile[], activeId: string) => {
+      setInstructionProfiles(profiles);
+      setActiveInstructionProfileId(activeId);
+      saveInstructionProfilesToStorage(profiles);
+      saveActiveInstructionProfileId(activeId);
+      try {
+        await saveInstructionProfilesToSQLite(profiles, activeId);
+        scheduleAutoBackup();
+      } catch (err) {
+        console.error('Failed to save instruction profiles in SQLite:', err);
+      }
+    },
+    [scheduleAutoBackup]
+  );
 
   const handleDuplicateActiveProject = useCallback(async () => {
     if (!activeProject) return;
@@ -502,6 +742,112 @@ export default function App() {
       setRequestedTab({ tab, nonce: Date.now() });
     }
   }, []);
+
+  const urgentAgendaCount = useMemo(() => {
+    const agenda = buildCrossProjectAgenda(projects);
+    return agenda.overdue.length + agenda.today.length;
+  }, [projects]);
+
+  const neededShoppingCount = useMemo(
+    () => projects.reduce((sum, p) => sum + (p.materials || []).filter((m) => !m.purchased).length, 0),
+    [projects]
+  );
+
+  const updateProjectById = useCallback(
+    (projectId: string, updater: (prev: Project) => Project) => {
+      const target = projects.find((p) => p.id === projectId);
+      if (!target) return;
+      const updated = updater(target);
+      if (projectId === activeProjectId) {
+        void handleUpdateProject(updated);
+      } else {
+        setProjects((prev) => prev.map((p) => (p.id === projectId ? updated : p)));
+        void saveProjectToSQLite(updated)
+          .then(() => scheduleAutoBackup())
+          .catch((err) => console.error('Failed to update project in SQLite:', err));
+      }
+    },
+    [projects, activeProjectId, handleUpdateProject, scheduleAutoBackup]
+  );
+
+  const handleCompleteAgendaItem = useCallback(
+    (item: AgendaItem) => {
+      updateProjectById(item.projectId, (proj) => {
+        const nowIso = new Date().toISOString();
+        if (item.kind === 'guide') {
+          const stepIdx = Number(item.refId);
+          return Number.isInteger(stepIdx) ? toggleGuideStepWithTimeline(proj, stepIdx) : proj;
+        }
+        if (item.kind === 'task') {
+          const nextTasks = (proj.maintenanceTasks || []).map((t) =>
+            t.id === item.refId ? { ...t, status: 'completed' as const, completed: true } : t
+          );
+          const nextTimeline = proj.timeline
+            ? {
+                ...proj.timeline,
+                items: proj.timeline.items.map((gi) =>
+                  gi.linkedTaskId === item.refId ? { ...gi, progress: 100 } : gi
+                ),
+              }
+            : undefined;
+          return {
+            ...proj,
+            maintenanceTasks: nextTasks,
+            ...(nextTimeline ? { timeline: nextTimeline } : {}),
+            updatedAt: nowIso,
+          };
+        }
+        if (item.kind === 'milestone') {
+          if (!proj.timeline) return proj;
+          const nextTimeline = {
+            ...proj.timeline,
+            items: proj.timeline.items.map((gi) =>
+              gi.id === item.refId ? { ...gi, progress: 100, color: 'emerald' as const } : gi
+            ),
+          };
+          const completedItem = proj.timeline.items.find((gi) => gi.id === item.refId);
+          const nextComponents = (proj.components || proj.plants || []).map((comp) =>
+            completedItem?.linkedComponentId === comp.id ? { ...comp, isReadyOrInstalled: true } : comp
+          );
+          const nextTasks = (proj.maintenanceTasks || []).map((t) =>
+            completedItem?.linkedTaskId === t.id ? { ...t, status: 'completed' as const, completed: true } : t
+          );
+          const nextGuideSteps = deriveCompletedGuideStepsFromTimeline(proj, nextTimeline);
+          return {
+            ...proj,
+            components: nextComponents,
+            plants: nextComponents,
+            maintenanceTasks: nextTasks,
+            completedGuideSteps: nextGuideSteps,
+            timeline: nextTimeline,
+            updatedAt: nowIso,
+          };
+        }
+        if (item.kind === 'risk') {
+          const nextRisks = (proj.risks || []).map((r) =>
+            r.id === item.refId ? { ...r, status: 'Resolved' as const, updatedAt: nowIso } : r
+          );
+          return { ...proj, risks: nextRisks, updatedAt: nowIso };
+        }
+        return proj;
+      });
+      notify(`Completed "${item.title}".`, 'success', 'Agenda Updated');
+    },
+    [updateProjectById, notify]
+  );
+
+  const handleToggleMaterialPurchasedFromList = useCallback(
+    (projectId: string, materialId: string) => {
+      updateProjectById(projectId, (proj) => ({
+        ...proj,
+        materials: (proj.materials || []).map((m) =>
+          m.id === materialId ? { ...m, purchased: !m.purchased } : m
+        ),
+        updatedAt: new Date().toISOString(),
+      }));
+    },
+    [updateProjectById]
+  );
 
   const handleApplyRefinement = useCallback(
     (updates: {
@@ -649,6 +995,19 @@ export default function App() {
     const saved = await getAllProjectsFromSQLite();
     setProjects(saved);
     setActiveProjectId(saved.length > 0 ? saved[0].id : null);
+    const savedSkills = await getGlobalSkillsFromSQLite();
+    setGlobalSkills(savedSkills);
+    const savedProfiles = await getInstructionProfilesFromSQLite();
+    if (savedProfiles.profiles.length > 0) {
+      setInstructionProfiles(savedProfiles.profiles);
+      saveInstructionProfilesToStorage(savedProfiles.profiles);
+      const nextActive =
+        savedProfiles.activeProfileId && savedProfiles.profiles.some((p) => p.id === savedProfiles.activeProfileId)
+          ? savedProfiles.activeProfileId
+          : savedProfiles.profiles[0].id;
+      setActiveInstructionProfileId(nextActive);
+      saveActiveInstructionProfileId(nextActive);
+    }
   }, []);
 
   if (isLoading) {
@@ -693,6 +1052,10 @@ export default function App() {
         theme={theme}
         onToggleTheme={handleToggleTheme}
         onOpenSettingsModal={() => openSettingsTo('region')}
+        onOpenAgendaModal={() => setIsAgendaModalOpen(true)}
+        urgentAgendaCount={urgentAgendaCount}
+        onOpenShoppingListModal={() => setIsShoppingListOpen(true)}
+        neededShoppingCount={neededShoppingCount}
       />
 
       {availableUpdate && dismissedUpdateTag !== availableUpdate.tagName && (
@@ -710,13 +1073,32 @@ export default function App() {
                 (you are on v{APP_VERSION})
               </span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              {recommendedUpdateAsset ? (
+                <a
+                  href={recommendedUpdateAsset.downloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] transition-colors"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Download {recommendedUpdateAsset.name}</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => openSettingsTo('github')}
+                  className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] transition-colors"
+                >
+                  View Downloads
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => openSettingsTo('github')}
-                className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] transition-colors"
+                className="px-2 py-1 rounded-md border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-[11px] font-medium transition-colors"
               >
-                View Downloads
+                All Assets
               </button>
               <a
                 href={availableUpdate.htmlUrl}
@@ -730,7 +1112,7 @@ export default function App() {
               <button
                 type="button"
                 aria-label="Dismiss update banner"
-                onClick={() => setDismissedUpdateTag(availableUpdate.tagName)}
+                onClick={() => handleDismissUpdate(availableUpdate.tagName)}
                 className="p-1 text-emerald-700 dark:text-emerald-400 hover:text-emerald-950 dark:hover:text-emerald-100"
               >
                 <X className="w-3.5 h-3.5" />
@@ -745,9 +1127,20 @@ export default function App() {
         {activeProject ? (
           <ProjectTabs
             project={activeProject}
+            allProjects={projects}
+            globalSkills={globalSkills}
+            instructionProfiles={instructionProfiles}
+            activeInstructionProfileId={activeInstructionProfileId}
+            onSaveInstructionProfiles={handleSaveInstructionProfiles}
+            onToggleGlobalSkill={handleToggleGlobalSkill}
+            onOpenRefineWithSkill={handleOpenRefineWithSkill}
             theme={theme}
             resolvedRegion={resolvedRegion}
             ollamaConfig={ollamaConfig}
+            ollamaModels={ollamaModels}
+            onUpdateOllamaConfig={handleUpdateOllamaConfig}
+            onUpdateOllamaModels={setOllamaModels}
+            onOpenOllamaSettings={() => openSettingsTo('ollama')}
             onUpdateProject={handleUpdateProject}
             onDeleteProject={handleDeleteProject}
             onOpenDriveModal={() => setIsDriveModalOpen(true)}
@@ -756,10 +1149,12 @@ export default function App() {
             onOpenSettingsModal={() => openSettingsTo('region')}
             onOpenRefineModal={() => {
               setRefineInitialPrompt(undefined);
+              setRefineInitialSkillIds(undefined);
               setIsRefineModalOpen(true);
             }}
             onOpenRefineWithIdea={handleOpenRefineWithIdea}
             onDuplicateProject={handleDuplicateActiveProject}
+            onOpenShoppingList={() => setIsShoppingListOpen(true)}
             requestedTab={requestedTab}
             onNotify={notify}
             onConfirm={confirmAction}
@@ -885,6 +1280,15 @@ export default function App() {
                   </a>
                   <button
                     type="button"
+                    onClick={() => void checkForUpdates(true)}
+                    disabled={isCheckingUpdates}
+                    className="inline-flex items-center gap-1 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isCheckingUpdates ? 'animate-spin' : ''}`} />
+                    <span>{isCheckingUpdates ? 'Checking…' : 'Check Updates'}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => openSettingsTo('github')}
                     className="hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors"
                   >
@@ -931,6 +1335,7 @@ export default function App() {
         lastBackupAt={lastBackupAt}
         onBackupCompleted={(iso) => setLastBackupAt(iso)}
         onProjectsMerged={handleProjectsMerged}
+        onGlobalDataMerged={handleGlobalDataMerged}
       />
 
       <MCPModal
@@ -980,7 +1385,10 @@ export default function App() {
         activeProjectId={activeProjectId}
         resolvedRegion={resolvedRegion}
         onSelectProject={(id) => setActiveProjectId(id)}
+        onSelectProjectTab={handleSelectProjectAndTab}
         onOpenNewProjectModal={() => setIsNewProjectOpen(true)}
+        globalSkillsCount={globalSkills.length}
+        profilesCount={instructionProfiles.length}
       />
 
       <CommandPaletteModal
@@ -1006,6 +1414,8 @@ export default function App() {
         onToggleTheme={handleToggleTheme}
         onUndo={handleUndo}
         onRedo={handleRedo}
+        onOpenAgenda={() => setIsAgendaModalOpen(true)}
+        onOpenShoppingList={() => setIsShoppingListOpen(true)}
       />
 
       {activeProject && (
@@ -1014,8 +1424,11 @@ export default function App() {
           onClose={() => {
             setIsRefineModalOpen(false);
             setRefineInitialPrompt(undefined);
+            setRefineInitialSkillIds(undefined);
           }}
           project={activeProject}
+          globalSkills={globalSkills}
+          initialSkillIds={refineInitialSkillIds}
           onApplyRefinement={handleApplyRefinement}
           ollamaConfig={ollamaConfig}
           onUpdateOllamaConfig={handleUpdateOllamaConfig}
@@ -1050,6 +1463,24 @@ export default function App() {
         ollamaModels={ollamaModels}
         onOllamaModelsLoaded={setOllamaModels}
         initialSection={settingsSection}
+      />
+
+      <TodayAgendaModal
+        isOpen={isAgendaModalOpen}
+        onClose={() => setIsAgendaModalOpen(false)}
+        projects={projects}
+        activeProjectId={activeProjectId}
+        onJumpToProjectTab={handleSelectProjectAndTab}
+        onCompleteAgendaItem={handleCompleteAgendaItem}
+      />
+
+      <ShoppingListModal
+        isOpen={isShoppingListOpen}
+        onClose={() => setIsShoppingListOpen(false)}
+        projects={projects}
+        activeProject={activeProject}
+        onToggleMaterialPurchased={handleToggleMaterialPurchasedFromList}
+        onNotify={notify}
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

@@ -11,12 +11,15 @@ use reqwest::Url;
 use rig_agent::{RigAgentResponse, RigManager};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::net::IpAddr;
+use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::State;
 
 struct AppState {
+    app_dir: PathBuf,
     db: Mutex<Option<Database>>,
     mcp: Mutex<RustMcpServer>,
     rig: Mutex<RigManager>,
@@ -53,6 +56,74 @@ pub struct OllamaGenerateResponseDto {
     pub total_duration_ms: Option<u64>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FetchedWebPageDto {
+    pub url: String,
+    #[serde(rename = "finalUrl")]
+    pub final_url: String,
+    pub title: String,
+    pub text: String,
+    #[serde(rename = "charCount")]
+    pub char_count: usize,
+    #[serde(rename = "fetchedAt")]
+    pub fetched_at: String,
+    #[serde(rename = "crawledUrls")]
+    pub crawled_urls: Vec<String>,
+    #[serde(rename = "pagesCrawled")]
+    pub pages_crawled: usize,
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(n >> 18) & 0x3f] as char);
+        out.push(TABLE[(n >> 12) & 0x3f] as char);
+        out.push(if chunk.len() > 1 { TABLE[(n >> 6) & 0x3f] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[n & 0x3f] as char } else { '=' });
+    }
+    out
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn val(b: u8) -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.len() % 4 != 0 {
+        return Err("Invalid base64 SQLite payload length.".into());
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks(4) {
+        let v0 = val(chunk[0]).ok_or_else(|| "Invalid base64 character.".to_string())?;
+        let v1 = val(chunk[1]).ok_or_else(|| "Invalid base64 character.".to_string())?;
+        let pad2 = chunk[2] == b'=';
+        let pad3 = chunk[3] == b'=';
+        let v2 = if pad2 { 0 } else { val(chunk[2]).ok_or_else(|| "Invalid base64 character.".to_string())? };
+        let v3 = if pad3 { 0 } else { val(chunk[3]).ok_or_else(|| "Invalid base64 character.".to_string())? };
+        let n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+        out.push(((n >> 16) & 0xff) as u8);
+        if !pad2 {
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        if !pad3 {
+            out.push((n & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
 fn is_blocked_metadata_host(host: &str) -> bool {
     let lower = host.trim_matches(|c| c == '[' || c == ']').to_lowercase();
     if matches!(lower.as_str(), "metadata.google.internal" | "metadata.goog" | "instance-data") {
@@ -86,6 +157,472 @@ fn is_blocked_metadata_host(host: &str) -> bool {
         }
     }
     false
+}
+
+fn is_blocked_public_ipv4(v4: Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    let is_cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
+    v4.is_private()
+        || v4.is_loopback()
+        || v4.is_link_local()
+        || v4.is_multicast()
+        || v4.is_broadcast()
+        || v4.is_unspecified()
+        || octets[0] == 0
+        || octets[0] >= 224
+        || is_cgnat
+}
+
+fn is_blocked_public_ipv6(v6: Ipv6Addr) -> bool {
+    if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
+        return true;
+    }
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return is_blocked_public_ipv4(v4);
+    }
+    let seg0 = v6.segments()[0];
+    let is_ula = (seg0 & 0xfe00) == 0xfc00;
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+    is_ula || is_link_local
+}
+
+fn is_blocked_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_blocked_public_ipv4(v4),
+        IpAddr::V6(v6) => is_blocked_public_ipv6(v6),
+    }
+}
+
+async fn validate_public_http_url(raw_url: &str) -> Result<Url, String> {
+    let parsed = Url::parse(raw_url.trim())
+        .map_err(|_| "Enter a valid website URL starting with https:// or http://.".to_string())?;
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        return Err("Only http:// and https:// website URLs are supported.".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URLs containing embedded credentials are not allowed.".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Enter a valid website URL with a hostname.".to_string())?
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_lowercase();
+    if host.is_empty()
+        || matches!(
+            host.as_str(),
+            "localhost" | "metadata.google.internal" | "metadata.goog" | "instance-data"
+        )
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+    {
+        return Err("Private, loopback, and local network addresses are not permitted.".into());
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if is_blocked_public_ip(ip) {
+            return Err("Private, loopback, and local IP addresses are not permitted.".into());
+        }
+        return Ok(parsed);
+    }
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let addrs = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|_| format!("Could not resolve host \"{}\".", host))?;
+    let mut found = false;
+    for addr in addrs {
+        found = true;
+        if is_blocked_public_ip(addr.ip()) {
+            return Err("Target host resolves to a restricted private or local network address.".into());
+        }
+    }
+    if !found {
+        return Err(format!("Could not resolve host \"{}\".", host));
+    }
+    Ok(parsed)
+}
+
+fn decode_basic_entities(input: &str) -> String {
+    input
+        .replace("&nbsp;", " ")
+        .replace("&NBSP;", " ")
+        .replace("&amp;", "&")
+        .replace("&AMP;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+}
+
+fn extract_tag_between(lower_html: &str, raw_html: &str, tag: &str) -> String {
+    let open = format!("<{}", tag);
+    let close = format!("</{}>", tag);
+    if let Some(start_idx) = lower_html.find(&open) {
+        if let Some(gt_rel) = lower_html[start_idx..].find('>') {
+            let content_start = start_idx + gt_rel + 1;
+            if let Some(end_rel) = lower_html[content_start..].find(&close) {
+                let raw_inner = &raw_html[content_start..content_start + end_rel];
+                return decode_basic_entities(raw_inner)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+            }
+        }
+    }
+    String::new()
+}
+
+fn extract_readable_text_from_html(raw_body: &str, content_type: &str) -> (String, String) {
+    if !content_type.contains("html") {
+        let cleaned: String = raw_body
+            .replace("\r\n", "\n")
+            .trim()
+            .chars()
+            .take(18_000)
+            .collect();
+        return (String::new(), cleaned);
+    }
+
+    let lower = raw_body.to_lowercase();
+    let title: String = extract_tag_between(&lower, raw_body, "title")
+        .chars()
+        .take(180)
+        .collect();
+
+    let mut text = String::with_capacity(raw_body.len().min(32_000));
+    let bytes = raw_body.as_bytes();
+    let lower_bytes = lower.as_bytes();
+    let mut i = 0usize;
+    let mut skip_depth = 0usize;
+    let mut skip_end_tag: Option<&'static [u8]> = None;
+
+    while i < bytes.len() {
+        if let Some(end_tag) = skip_end_tag {
+            if i + end_tag.len() <= lower_bytes.len() && &lower_bytes[i..i + end_tag.len()] == end_tag {
+                skip_depth = skip_depth.saturating_sub(1);
+                if skip_depth == 0 {
+                    skip_end_tag = None;
+                }
+                i += end_tag.len();
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+
+        if bytes[i] == b'<' {
+            // HTML comment <!-- ... -->
+            if raw_body[i..].starts_with("<!--") {
+                if let Some(end_comment) = raw_body[i + 4..].find("-->") {
+                    i += 4 + end_comment + 3;
+                    continue;
+                }
+            }
+            // Check ignored containers
+            let slice_lower = &lower[i..lower.len().min(i + 16)];
+            let matched_skip: Option<(&'static str, &'static [u8])> = if slice_lower.starts_with("<script") {
+                Some(("<script", b"</script>"))
+            } else if slice_lower.starts_with("<style") {
+                Some(("<style", b"</style>"))
+            } else if slice_lower.starts_with("<noscript") {
+                Some(("<noscript", b"</noscript>"))
+            } else if slice_lower.starts_with("<svg") {
+                Some(("<svg", b"</svg>"))
+            } else if slice_lower.starts_with("<nav") {
+                Some(("<nav", b"</nav>"))
+            } else if slice_lower.starts_with("<footer") {
+                Some(("<footer", b"</footer>"))
+            } else {
+                None
+            };
+            if let Some((_, end_bytes)) = matched_skip {
+                skip_depth = 1;
+                skip_end_tag = Some(end_bytes);
+                if let Some(close_gt) = raw_body[i..].find('>') {
+                    i += close_gt + 1;
+                } else {
+                    break;
+                }
+                continue;
+            }
+
+            if slice_lower.starts_with("<br")
+                || slice_lower.starts_with("</p")
+                || slice_lower.starts_with("</div")
+                || slice_lower.starts_with("</li")
+                || slice_lower.starts_with("</h")
+                || slice_lower.starts_with("</section")
+                || slice_lower.starts_with("</article")
+                || slice_lower.starts_with("</tr")
+            {
+                text.push('\n');
+            } else if slice_lower.starts_with("<li") {
+                text.push_str("\n- ");
+            } else if slice_lower.starts_with("<h1")
+                || slice_lower.starts_with("<h2")
+                || slice_lower.starts_with("<h3")
+            {
+                text.push_str("\n\n## ");
+            } else {
+                text.push(' ');
+            }
+
+            if let Some(close_gt) = raw_body[i..].find('>') {
+                i += close_gt + 1;
+            } else {
+                break;
+            }
+            continue;
+        }
+
+        if let Some(ch) = raw_body[i..].chars().next() {
+            text.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    let decoded = decode_basic_entities(&text);
+    let mut normalized_lines = Vec::new();
+    let mut prev_blank = false;
+    for raw_line in decoded.lines() {
+        let cleaned_line = raw_line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if cleaned_line.is_empty() {
+            if !prev_blank {
+                normalized_lines.push(String::new());
+            }
+            prev_blank = true;
+        } else {
+            normalized_lines.push(cleaned_line);
+            prev_blank = false;
+        }
+    }
+    let final_text: String = normalized_lines.join("\n").trim().chars().take(18_000).collect();
+    (title, final_text)
+}
+
+fn extract_same_origin_links(raw_html: &str, base_url: &Url, max_links: usize) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let base_clean = base_url.as_str().split('#').next().unwrap_or(base_url.as_str()).to_string();
+    seen.insert(base_clean);
+    let mut links = Vec::new();
+    let lower = raw_html.to_lowercase();
+    let mut idx = 0usize;
+
+    while links.len() < max_links {
+        let Some(pos) = lower[idx..].find("href=") else {
+            break;
+        };
+        let mut cursor = idx + pos + 5;
+        while cursor < raw_html.len() && raw_html.as_bytes()[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= raw_html.len() {
+            break;
+        }
+        let quote = raw_html.as_bytes()[cursor];
+        let href_slice = if quote == b'"' || quote == b'\'' {
+            let start = cursor + 1;
+            let Some(end_rel) = raw_html[start..].find(quote as char) else {
+                break;
+            };
+            idx = start + end_rel + 1;
+            &raw_html[start..start + end_rel]
+        } else {
+            let end_rel = raw_html[cursor..]
+                .find(|c: char| c.is_whitespace() || c == '>')
+                .unwrap_or(raw_html.len() - cursor);
+            idx = cursor + end_rel;
+            &raw_html[cursor..cursor + end_rel]
+        };
+
+        let raw_href = decode_basic_entities(href_slice.trim());
+        if raw_href.is_empty()
+            || raw_href.starts_with('#')
+            || raw_href.starts_with("mailto:")
+            || raw_href.starts_with("javascript:")
+        {
+            continue;
+        }
+
+        if let Ok(mut candidate) = base_url.join(&raw_href) {
+            if candidate.scheme() != "http" && candidate.scheme() != "https" {
+                continue;
+            }
+            if candidate.origin() != base_url.origin() {
+                continue;
+            }
+            candidate.set_fragment(None);
+            let path_lower = candidate.path().to_lowercase();
+            if [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".pdf", ".zip", ".css", ".js", ".json", ".xml"]
+                .iter()
+                .any(|ext| path_lower.ends_with(ext))
+            {
+                continue;
+            }
+            if ["login", "logout", "signin", "signup", "special:", "action=edit", "veaction="]
+                .iter()
+                .any(|skip| path_lower.contains(skip) || candidate.query().unwrap_or("").to_lowercase().contains(skip))
+            {
+                continue;
+            }
+            let normalized = candidate.to_string();
+            if seen.insert(normalized.clone()) {
+                links.push(normalized);
+            }
+        }
+    }
+    links
+}
+
+struct SingleNativePage {
+    final_url: String,
+    title: String,
+    text: String,
+    raw_html: String,
+}
+
+async fn fetch_single_public_page_native(client: &reqwest::Client, raw_url: &str) -> Result<SingleNativePage, String> {
+    let mut current_url = validate_public_http_url(raw_url).await?;
+
+    for hop in 0..=3 {
+        let resp = client
+            .get(current_url.as_str())
+            .header("User-Agent", "PlanTerra/0.1 (Desktop Reference Fetcher)")
+            .header("Accept", "text/html,application/xhtml+xml,text/plain,text/markdown;q=0.9,*/*;q=0.1")
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach website: {}", e))?;
+
+        let status = resp.status();
+        if status.is_redirection() {
+            if hop >= 3 {
+                return Err("Too many redirects while fetching the website.".into());
+            }
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| "Redirect response missing location header.".to_string())?;
+            let next_url = current_url
+                .join(loc)
+                .map_err(|_| "Invalid redirect target URL.".to_string())?;
+            current_url = validate_public_http_url(next_url.as_str()).await?;
+            continue;
+        }
+
+        if !status.is_success() {
+            return Err(format!(
+                "Website responded with HTTP {}. You can paste the article text manually instead.",
+                status.as_u16()
+            ));
+        }
+
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("text/html")
+            .to_lowercase();
+
+        if !content_type.is_empty()
+            && !content_type.contains("text/html")
+            && !content_type.contains("text/plain")
+            && !content_type.contains("text/markdown")
+            && !content_type.contains("application/xhtml+xml")
+        {
+            return Err(format!(
+                "Unsupported content type ({}). Fetch supports web pages and plain text/markdown.",
+                content_type.split(';').next().unwrap_or("binary")
+            ));
+        }
+
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed reading website response: {}", e))?;
+        let bounded = &bytes[..bytes.len().min(1_500_000)];
+        let raw_body = String::from_utf8_lossy(bounded).to_string();
+        let (title, text) = extract_readable_text_from_html(&raw_body, &content_type);
+
+        if text.chars().count() < 20 {
+            return Err("Could not extract readable text from that page (it may require JavaScript). Paste the text manually instead.".into());
+        }
+
+        let final_title = if title.is_empty() {
+            current_url.host_str().unwrap_or("Web Reference").to_string()
+        } else {
+            title
+        };
+
+        return Ok(SingleNativePage {
+            final_url: current_url.to_string(),
+            title: final_title,
+            text,
+            raw_html: if content_type.contains("html") { raw_body } else { String::new() },
+        });
+    }
+
+    Err("Unable to fetch the requested website.".into())
+}
+
+#[tauri::command]
+async fn fetch_web_url_native(url: String, max_pages: Option<u32>) -> Result<FetchedWebPageDto, String> {
+    let limit = max_pages.unwrap_or(1).clamp(1, 5) as usize;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
+
+    let root = fetch_single_public_page_native(&client, &url).await?;
+    let mut crawled_urls = vec![root.final_url.clone()];
+    let mut combined = format!("# Source Page 1: {}\nURL: {}\n\n{}", root.title, root.final_url, root.text);
+
+    if limit > 1 && !root.raw_html.is_empty() {
+        let start = Instant::now();
+        if let Ok(root_parsed) = Url::parse(&root.final_url) {
+            let candidates = extract_same_origin_links(&root.raw_html, &root_parsed, (limit - 1) * 3);
+            for link in candidates {
+                if crawled_urls.len() >= limit || combined.len() >= 24_000 || start.elapsed().as_secs() > 16 {
+                    break;
+                }
+                if let Ok(sub) = fetch_single_public_page_native(&client, &link).await {
+                    if crawled_urls.contains(&sub.final_url) {
+                        continue;
+                    }
+                    let budget = 24_000usize.saturating_sub(combined.len());
+                    if budget < 300 {
+                        break;
+                    }
+                    let snippet: String = sub.text.chars().take(budget).collect();
+                    crawled_urls.push(sub.final_url.clone());
+                    combined.push_str(&format!(
+                        "\n\n---\n# Source Page {}: {}\nURL: {}\n\n{}",
+                        crawled_urls.len(),
+                        sub.title,
+                        sub.final_url,
+                        snippet
+                    ));
+                }
+            }
+        }
+    }
+
+    let bounded_text: String = combined.chars().take(24_000).collect();
+    let char_count = bounded_text.chars().count();
+    let pages_crawled = crawled_urls.len();
+
+    Ok(FetchedWebPageDto {
+        url: url.trim().to_string(),
+        final_url: root.final_url,
+        title: root.title,
+        text: bounded_text,
+        char_count,
+        fetched_at: chrono::Utc::now().to_rfc3339(),
+        crawled_urls,
+        pages_crawled,
+    })
 }
 
 fn validate_and_normalize_ollama_url(raw: &str) -> Result<String, String> {
@@ -278,6 +815,7 @@ async fn ollama_generate(
     model: String,
     prompt: String,
     system: Option<String>,
+    images: Option<Vec<String>>,
 ) -> Result<OllamaGenerateResponseDto, String> {
     let normalized = validate_and_normalize_ollama_url(&endpoint)?;
     let clean_model = model.trim().to_string();
@@ -290,7 +828,7 @@ async fn ollama_generate(
     }
 
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(90))
+        .timeout(Duration::from_secs(120))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
@@ -304,6 +842,17 @@ async fn ollama_generate(
         let s = sys.trim();
         if !s.is_empty() {
             payload["system"] = json!(s);
+        }
+    }
+    if let Some(imgs) = images {
+        let cleaned: Vec<String> = imgs
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .take(4)
+            .collect();
+        if !cleaned.is_empty() {
+            payload["images"] = json!(cleaned);
         }
     }
 
@@ -361,6 +910,30 @@ async fn ollama_generate(
             .and_then(|v| v.as_u64())
             .map(|ns| ns / 1_000_000),
     })
+}
+
+#[tauri::command]
+fn save_sqlite_blob_native(base64_data: String, state: State<'_, AppState>) -> Result<String, String> {
+    let bytes = decode_base64(&base64_data)?;
+    let _ = std::fs::create_dir_all(&state.app_dir);
+    let target = state.app_dir.join("planterra.sqlite");
+    let tmp = state.app_dir.join("planterra.sqlite.tmp");
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("Failed writing SQLite snapshot: {}", e))?;
+    std::fs::rename(&tmp, &target).map_err(|e| format!("Failed finalizing SQLite snapshot: {}", e))?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn load_sqlite_blob_native(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let target = state.app_dir.join("planterra.sqlite");
+    if !target.exists() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&target).map_err(|e| format!("Failed reading SQLite file: {}", e))?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(encode_base64(&bytes)))
 }
 
 #[tauri::command]
@@ -423,7 +996,7 @@ async fn call_rig_agent(
 
 fn main() {
     let app_dir = dirs::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .unwrap_or_else(|| PathBuf::from("."))
         .join("planterra");
     let _ = std::fs::create_dir_all(&app_dir);
     let db_path = app_dir.join("planterra_native.sqlite");
@@ -432,11 +1005,15 @@ fn main() {
 
     tauri::Builder::default()
         .manage(AppState {
+            app_dir,
             db: Mutex::new(db_instance),
             mcp: Mutex::new(RustMcpServer::new()),
             rig: Mutex::new(RigManager::new()),
         })
         .invoke_handler(tauri::generate_handler![
+            save_sqlite_blob_native,
+            load_sqlite_blob_native,
+            fetch_web_url_native,
             save_project_native,
             load_projects_native,
             delete_project_native,

@@ -1,5 +1,6 @@
 import initSqlJs, { Database, SqlJsStatic } from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm-browser.wasm?url';
+import { getTauriInvoke } from './ollamaService';
 import {
   Project,
   ProjectComponent,
@@ -12,6 +13,7 @@ import {
   ProjectIdea,
   ProjectRisk,
   ResearchGuide,
+  LocalInstructionProfile,
   ExpenseEntry,
   ProjectBudgetConfig,
   getTaskStatus,
@@ -31,8 +33,9 @@ const IDB_NAME = 'planterra_db';
 const IDB_VERSION = 1;
 const IDB_STORE_NAME = 'sqlite_store';
 
-type StorageBackend = 'indexeddb' | 'localstorage';
+type StorageBackend = 'tauri-disk' | 'indexeddb' | 'localstorage';
 let activeBackend: StorageBackend = 'indexeddb';
+let nativeDiskFilePath: string | null = null;
 
 // Serialized persistence queue so concurrent saves never overwrite newer bytes with older ones
 let persistChain: Promise<void> = Promise.resolve();
@@ -41,6 +44,7 @@ let isFlushScheduled = false;
 
 export interface SQLiteStorageInfo {
   backend: StorageBackend;
+  diskPath?: string;
   dbBytes: number;
   usageBytes?: number;
   quotaBytes?: number;
@@ -51,6 +55,8 @@ export interface SQLiteStorageInfo {
     maintenance_tasks: number;
     expenses: number;
     citations: number;
+    global_skills: number;
+    instruction_profiles: number;
   };
 }
 
@@ -181,17 +187,45 @@ export async function initSQLite(): Promise<Database> {
       const SQL = await loadSqlJs();
       let savedBytes: Uint8Array | null = null;
       let migratedFromLocalStorage = false;
+      if (!savedBytes) {
+        const tauriInvoke = getTauriInvoke();
+        if (tauriInvoke) {
+          try {
+            const diskB64 = (await tauriInvoke('load_sqlite_blob_native')) as string | null;
+            if (typeof diskB64 === 'string' && diskB64.length > 0) {
+              savedBytes = decodeBase64ToBytes(diskB64);
+            }
+            activeBackend = 'tauri-disk';
+          } catch (err) {
+            console.warn('Tauri native disk load unavailable, falling back to browser storage:', err);
+          }
+        }
+      }
 
-      if (isIndexedDBAvailable()) {
-        try {
-          savedBytes = await readBinaryFromIDB();
-          activeBackend = 'indexeddb';
-        } catch (err) {
-          console.warn('IndexedDB unavailable, falling back to localStorage:', err);
+      if (!savedBytes && activeBackend !== 'tauri-disk') {
+        if (isIndexedDBAvailable()) {
+          try {
+            savedBytes = await readBinaryFromIDB();
+            activeBackend = 'indexeddb';
+          } catch (err) {
+            console.warn('IndexedDB unavailable, falling back to localStorage:', err);
+            activeBackend = 'localstorage';
+          }
+        } else {
           activeBackend = 'localstorage';
         }
-      } else {
-        activeBackend = 'localstorage';
+      }
+
+      if (!savedBytes && activeBackend === 'tauri-disk' && isIndexedDBAvailable()) {
+        // One-time import from WebView IndexedDB onto native OS disk file if upgrading
+        try {
+          const idbBytes = await readBinaryFromIDB();
+          if (idbBytes) {
+            savedBytes = idbBytes;
+          }
+        } catch {
+          // ignore
+        }
       }
 
       if (!savedBytes) {
@@ -263,6 +297,7 @@ function createTables(db: Database) {
       updated_at TEXT,
       summary TEXT,
       construction_guide TEXT,
+      completed_guide_steps TEXT,
       tips_pitfalls TEXT,
       layout_json TEXT,
       timeline_json TEXT,
@@ -342,6 +377,19 @@ function createTables(db: Database) {
       work_photo TEXT,
       FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS global_skills (
+      id TEXT PRIMARY KEY,
+      doc_json TEXT NOT NULL,
+      updated_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS instruction_profiles (
+      id TEXT PRIMARY KEY,
+      profile_json TEXT NOT NULL,
+      is_active INTEGER DEFAULT 0,
+      updated_at TEXT
+    );
   `);
 
   // Migrate existing SQLite databases that predate the maintenance_tasks.status column
@@ -380,6 +428,9 @@ function createTables(db: Database) {
   if (!existingProjectCols.includes('research_json')) {
     db.run(`ALTER TABLE projects ADD COLUMN research_json TEXT;`);
   }
+  if (!existingProjectCols.includes('completed_guide_steps')) {
+    db.run(`ALTER TABLE projects ADD COLUMN completed_guide_steps TEXT;`);
+  }
 
   // Migrate existing SQLite databases that predate the expenses image columns
   const expenseColsRes = db.exec(`PRAGMA table_info(expenses);`);
@@ -415,6 +466,24 @@ export async function persistDatabase(): Promise<void> {
       while (pendingBinarySnapshot) {
         const snapshot = pendingBinarySnapshot;
         pendingBinarySnapshot = null;
+
+        if (activeBackend === 'tauri-disk') {
+          const tauriInvoke = getTauriInvoke();
+          if (tauriInvoke) {
+            try {
+              const savedPath = (await tauriInvoke('save_sqlite_blob_native', {
+                base64Data: encodeBytesToBase64(snapshot),
+              })) as string;
+              if (typeof savedPath === 'string' && savedPath) {
+                nativeDiskFilePath = savedPath;
+              }
+              continue;
+            } catch (err) {
+              console.warn('Tauri disk write failed, falling back to IndexedDB:', err);
+              activeBackend = isIndexedDBAvailable() ? 'indexeddb' : 'localstorage';
+            }
+          }
+        }
 
         if (activeBackend === 'indexeddb' && isIndexedDBAvailable()) {
           try {
@@ -470,6 +539,7 @@ export async function getStorageInfo(): Promise<SQLiteStorageInfo> {
 
   return {
     backend: activeBackend,
+    ...(nativeDiskFilePath ? { diskPath: nativeDiskFilePath } : {}),
     dbBytes,
     usageBytes,
     quotaBytes,
@@ -480,6 +550,8 @@ export async function getStorageInfo(): Promise<SQLiteStorageInfo> {
       maintenance_tasks: querySingleCount(db, 'maintenance_tasks'),
       expenses: querySingleCount(db, 'expenses'),
       citations: querySingleCount(db, 'citations'),
+      global_skills: querySingleCount(db, 'global_skills'),
+      instruction_profiles: querySingleCount(db, 'instruction_profiles'),
     },
   };
 }
@@ -504,9 +576,9 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
     `INSERT OR REPLACE INTO projects (
       id, name, category, description, location, timezone, hemisphere,
       climate_zone, dimensions, environment_conditions, primary_medium, is_seasonal,
-      created_at, updated_at, summary, construction_guide, tips_pitfalls,
+      created_at, updated_at, summary, construction_guide, completed_guide_steps, tips_pitfalls,
       layout_json, timeline_json, budget_config_json, work_photos_json, risks_json, ideas_json, research_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
     [
       project.id,
       project.name,
@@ -524,6 +596,9 @@ export async function saveProjectToSQLite(project: Project): Promise<void> {
       new Date().toISOString(),
       project.summary,
       JSON.stringify(project.constructionGuide || []),
+      project.completedGuideSteps && project.completedGuideSteps.length > 0
+        ? JSON.stringify(project.completedGuideSteps)
+        : null,
       JSON.stringify(project.tipsAndPitfalls || []),
       project.layout ? JSON.stringify(project.layout) : null,
       project.timeline ? JSON.stringify(project.timeline) : null,
@@ -661,6 +736,115 @@ export async function inspectProjectsFromBinary(bytes: Uint8Array): Promise<Proj
   }
 }
 
+function readGlobalDataFromDbInstance(db: Database): {
+  globalSkills: ResearchGuide[];
+  profiles: LocalInstructionProfile[];
+  activeProfileId: string | null;
+} {
+  const globalSkills: ResearchGuide[] = [];
+  const profiles: LocalInstructionProfile[] = [];
+  let activeProfileId: string | null = null;
+
+  try {
+    const skillRes = db.exec(`SELECT doc_json FROM global_skills ORDER BY updated_at DESC;`);
+    if (skillRes.length && skillRes[0].values) {
+      for (const row of skillRes[0].values) {
+        try {
+          const parsed = JSON.parse(String(row[0] || ''));
+          if (parsed && typeof parsed.id === 'string' && typeof parsed.title === 'string') {
+            globalSkills.push(parsed as ResearchGuide);
+          }
+        } catch {
+          // ignore malformed row
+        }
+      }
+    }
+  } catch {
+    // Older backup without global_skills table
+  }
+
+  try {
+    const profRes = db.exec(`SELECT profile_json, is_active FROM instruction_profiles ORDER BY id ASC;`);
+    if (profRes.length && profRes[0].values) {
+      for (const row of profRes[0].values) {
+        try {
+          const parsed = JSON.parse(String(row[0] || ''));
+          if (parsed && typeof parsed.id === 'string' && typeof parsed.name === 'string') {
+            profiles.push(parsed as LocalInstructionProfile);
+            if (Number(row[1]) === 1) {
+              activeProfileId = parsed.id;
+            }
+          }
+        } catch {
+          // ignore malformed row
+        }
+      }
+    }
+  } catch {
+    // Older backup without instruction_profiles table
+  }
+
+  return { globalSkills, profiles, activeProfileId };
+}
+
+export async function inspectGlobalDataFromBinary(bytes: Uint8Array): Promise<{
+  globalSkills: ResearchGuide[];
+  profiles: LocalInstructionProfile[];
+  activeProfileId: string | null;
+}> {
+  const SQL = await loadSqlJs();
+  const tempDb = new SQL.Database(bytes);
+  try {
+    return readGlobalDataFromDbInstance(tempDb);
+  } finally {
+    tempDb.close();
+  }
+}
+
+export async function getGlobalSkillsFromSQLite(): Promise<ResearchGuide[]> {
+  const db = await initSQLite();
+  return readGlobalDataFromDbInstance(db).globalSkills;
+}
+
+export async function saveGlobalSkillToSQLite(doc: ResearchGuide): Promise<void> {
+  const db = await initSQLite();
+  db.run(
+    `INSERT OR REPLACE INTO global_skills (id, doc_json, updated_at) VALUES (?, ?, ?);`,
+    [doc.id, JSON.stringify(doc), doc.updatedAt || new Date().toISOString()],
+  );
+  await persistDatabase();
+}
+
+export async function deleteGlobalSkillFromSQLite(docId: string): Promise<void> {
+  const db = await initSQLite();
+  db.run(`DELETE FROM global_skills WHERE id = ?;`, [docId]);
+  await persistDatabase();
+}
+
+export async function getInstructionProfilesFromSQLite(): Promise<{
+  profiles: LocalInstructionProfile[];
+  activeProfileId: string | null;
+}> {
+  const db = await initSQLite();
+  const { profiles, activeProfileId } = readGlobalDataFromDbInstance(db);
+  return { profiles, activeProfileId };
+}
+
+export async function saveInstructionProfilesToSQLite(
+  profiles: LocalInstructionProfile[],
+  activeProfileId: string,
+): Promise<void> {
+  const db = await initSQLite();
+  db.run(`DELETE FROM instruction_profiles;`);
+  for (const prof of profiles) {
+    db.run(
+      `INSERT OR REPLACE INTO instruction_profiles (id, profile_json, is_active, updated_at) VALUES (?, ?, ?, ?);`,
+      [prof.id, JSON.stringify(prof), prof.id === activeProfileId ? 1 : 0, prof.updatedAt || new Date().toISOString()],
+    );
+  }
+  await persistDatabase();
+}
+
 function readProjectsFromDbInstance(db: Database): Project[] {
   const res = db.exec(`SELECT * FROM projects ORDER BY created_at DESC;`);
   if (!res.length || !res[0].values.length) {
@@ -776,6 +960,7 @@ function readProjectsFromDbInstance(db: Database): Project[] {
     });
 
     let constructionGuide: string[] = [];
+    let completedGuideSteps: number[] = [];
     let tipsAndPitfalls: string[] = [];
     let layout: ProjectLayout | undefined;
     let timeline: ProjectTimeline | undefined;
@@ -786,6 +971,12 @@ function readProjectsFromDbInstance(db: Database): Project[] {
     let researchDocs: ResearchGuide[] = [];
     try {
       constructionGuide = JSON.parse(projectObj.construction_guide || '[]');
+      if (projectObj.completed_guide_steps) {
+        const parsedSteps = JSON.parse(projectObj.completed_guide_steps);
+        if (Array.isArray(parsedSteps)) {
+          completedGuideSteps = parsedSteps.filter((n) => Number.isInteger(n) && n >= 0);
+        }
+      }
       tipsAndPitfalls = JSON.parse(projectObj.tips_pitfalls || '[]');
       if (projectObj.layout_json) {
         const parsed = JSON.parse(projectObj.layout_json);
@@ -850,6 +1041,7 @@ function readProjectsFromDbInstance(db: Database): Project[] {
       updatedAt: projectObj.updated_at,
       summary: projectObj.summary,
       constructionGuide,
+      ...(completedGuideSteps.length > 0 ? { completedGuideSteps } : {}),
       tipsAndPitfalls,
       components,
       plants: components,

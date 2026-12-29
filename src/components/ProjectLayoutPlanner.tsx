@@ -8,6 +8,7 @@ import {
   EyeOff,
   Grid2x2,
   Hash,
+  Image as ImageIcon,
   LayoutGrid,
   Maximize2,
   Minus,
@@ -17,10 +18,12 @@ import {
   Search,
   Square,
   Trash2,
+  Upload,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { compressImage } from '../services/imageCompressionService';
 import {
   LAYOUT_MAX_COLS,
   LAYOUT_MAX_ROWS,
@@ -191,6 +194,15 @@ function normalizeLayout(raw: ProjectLayout | undefined, dimensions?: string): P
     const shape: MarkerShape = m.shape === 'circle' || m.shape === 'diamond' || m.shape === 'square' ? m.shape : 'square';
     return { ...m, x, y, width, height, color, shape };
   });
+  const cleanBlueprintUrl =
+    typeof raw.blueprintUrl === 'string' && /^(https?:\/\/|data:image\/)/i.test(raw.blueprintUrl.trim())
+      ? raw.blueprintUrl.trim()
+      : undefined;
+  const cleanBlueprintOpacity =
+    typeof raw.blueprintOpacity === 'number' && Number.isFinite(raw.blueprintOpacity)
+      ? clamp(raw.blueprintOpacity, 0.08, 0.95)
+      : 0.45;
+  const cleanBlueprintFit: 'contain' | 'cover' = raw.blueprintFit === 'cover' ? 'cover' : 'contain';
   return {
     cols,
     rows,
@@ -198,6 +210,9 @@ function normalizeLayout(raw: ProjectLayout | undefined, dimensions?: string): P
     unit,
     showLabels: raw.showLabels !== false,
     showCoordinates: raw.showCoordinates !== false,
+    ...(cleanBlueprintUrl ? { blueprintUrl: cleanBlueprintUrl } : {}),
+    blueprintOpacity: cleanBlueprintOpacity,
+    blueprintFit: cleanBlueprintFit,
     markers,
   };
 }
@@ -350,6 +365,12 @@ export const ProjectLayoutPlanner: React.FC<ProjectLayoutPlannerProps> = ({
   const canvasViewportRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const suppressNextClickRef = useRef(false);
+  const blueprintFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [showBlueprintControls, setShowBlueprintControls] = useState(false);
+  const [showBlueprint, setShowBlueprint] = useState(true);
+  const [blueprintUrlInput, setBlueprintUrlInput] = useState('');
+  const [blueprintError, setBlueprintError] = useState<string | null>(null);
 
   // Clear selection if selected marker no longer exists
   useEffect(() => {
@@ -560,6 +581,44 @@ export const ProjectLayoutPlanner: React.FC<ProjectLayoutPlannerProps> = ({
     setZoom(nextZoom);
   }, [svgW]);
 
+  const handleBlueprintUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setBlueprintError(null);
+    try {
+      const compressed = await compressImage(file, {
+        maxWidth: 1600,
+        maxHeight: 1600,
+        quality: 0.8,
+        generateThumbnail: false,
+      });
+      setShowBlueprint(true);
+      updateGridSettings({
+        blueprintUrl: compressed.dataUrl,
+        blueprintOpacity: layout.blueprintOpacity ?? 0.45,
+        blueprintFit: layout.blueprintFit ?? 'contain',
+      });
+    } catch {
+      setBlueprintError('Could not process that image file. Try PNG, JPG, or WebP.');
+    }
+  };
+
+  const handleApplyBlueprintUrl = () => {
+    const trimmed = blueprintUrlInput.trim();
+    if (!trimmed) return;
+    if (!/^(https?:\/\/|data:image\/)/i.test(trimmed)) {
+      setBlueprintError('Enter a valid https://, http://, or data:image/ URL.');
+      return;
+    }
+    setBlueprintError(null);
+    setShowBlueprint(true);
+    updateGridSettings({
+      blueprintUrl: trimmed,
+      blueprintOpacity: layout.blueprintOpacity ?? 0.45,
+      blueprintFit: layout.blueprintFit ?? 'contain',
+    });
+    setBlueprintUrlInput('');
+  };
+
   const handleExportSvg = () => {
     const bg = isDark ? '#1c1917' : '#ffffff';
     const marginBg = isDark ? '#221f1d' : '#f5f2eb';
@@ -569,7 +628,8 @@ export const ProjectLayoutPlanner: React.FC<ProjectLayoutPlannerProps> = ({
     const labelColor = isDark ? '#a8a29e' : '#57534e';
     const titleColor = isDark ? '#f5f5f4' : '#1c1917';
     const headerH = 44;
-    const outH = svgH + headerH;
+    const footerH = 26;
+    const outH = svgH + headerH + footerH;
 
     const lines: string[] = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${svgW}" height="${outH}" viewBox="0 0 ${svgW} ${outH}">`,
@@ -579,6 +639,14 @@ export const ProjectLayoutPlanner: React.FC<ProjectLayoutPlannerProps> = ({
       `<g transform="translate(0, ${headerH})">`,
       `<rect x="${rulerLeft}" y="${rulerTop}" width="${gridW}" height="${gridH}" fill="${bg}" stroke="${borderStroke}" stroke-width="1" />`,
     ];
+
+    if (showBlueprint && layout.blueprintUrl) {
+      const preserve = layout.blueprintFit === 'cover' ? 'xMidYMid slice' : 'xMidYMid meet';
+      const bpOpacity = layout.blueprintOpacity ?? 0.45;
+      lines.push(
+        `<image href="${escapeXml(layout.blueprintUrl)}" x="${rulerLeft}" y="${rulerTop}" width="${gridW}" height="${gridH}" preserveAspectRatio="${preserve}" opacity="${bpOpacity}" />`
+      );
+    }
 
     for (let c = 1; c < cols; c++) {
       const x = rulerLeft + c * CELL_PX;
@@ -626,7 +694,18 @@ export const ProjectLayoutPlanner: React.FC<ProjectLayoutPlannerProps> = ({
       }
     }
 
+    lines.push('</g>');
+    // Footer Scale Bar
+    const scaleCells = Math.min(majorEvery, cols);
+    const scalePx = scaleCells * CELL_PX;
+    const footerY = headerH + svgH + 4;
+    lines.push(`<g transform="translate(16, ${footerY})">`);
+    lines.push(`<line x1="0" y1="10" x2="${scalePx}" y2="10" stroke="${borderStroke}" stroke-width="2" />`);
+    lines.push(`<line x1="0" y1="6" x2="0" y2="14" stroke="${borderStroke}" stroke-width="2" />`);
+    lines.push(`<line x1="${scalePx}" y1="6" x2="${scalePx}" y2="14" stroke="${borderStroke}" stroke-width="2" />`);
+    lines.push(`<text x="${scalePx + 8}" y="13" font-family="ui-monospace, monospace" font-size="9" fill="${labelColor}">Scale bar: ${formatNum(scaleCells * cellSize)} ${unitMeta.label} (${scaleCells} cells)${layout.blueprintUrl && showBlueprint ? ' · Blueprint Underlay Included' : ''}</text>`);
     lines.push('</g></svg>');
+
     const blob = new Blob([lines.join('\n')], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1108,6 +1187,19 @@ export const ProjectLayoutPlanner: React.FC<ProjectLayoutPlannerProps> = ({
               <Hash className="w-3 h-3" />
               <span>Rulers</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setShowBlueprintControls((v) => !v)}
+              aria-expanded={showBlueprintControls}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-xs font-medium transition-colors whitespace-nowrap ${
+                showBlueprintControls || layout.blueprintUrl
+                  ? 'bg-sky-50 dark:bg-sky-950/70 text-sky-800 dark:text-sky-300 border-sky-200 dark:border-sky-800'
+                  : 'bg-white dark:bg-stone-800 text-stone-600 dark:text-stone-400 border-paper-300 dark:border-stone-700 hover:text-stone-900 dark:hover:text-stone-200'
+              }`}
+            >
+              <ImageIcon className="w-3 h-3" />
+              <span>Blueprint{layout.blueprintUrl ? ' ●' : ''}</span>
+            </button>
           </div>
 
           {/* Zoom Controls */}
@@ -1144,6 +1236,108 @@ export const ProjectLayoutPlanner: React.FC<ProjectLayoutPlannerProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Blueprint / Floorplan Underlay Drawer */}
+        {showBlueprintControls && (
+          <div className="pt-3 border-t border-paper-200 dark:border-stone-800/80 flex flex-wrap items-center gap-2.5 text-xs">
+            <input
+              ref={blueprintFileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                void handleBlueprintUpload(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => blueprintFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-paper-200 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 font-medium"
+            >
+              <Upload className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              <span>{layout.blueprintUrl ? 'Replace Floorplan Image' : 'Upload Blueprint / Site Photo'}</span>
+            </button>
+
+            <div className="flex items-center gap-1.5 flex-1 min-w-[200px] max-w-sm">
+              <input
+                type="url"
+                value={blueprintUrlInput}
+                onChange={(e) => setBlueprintUrlInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleApplyBlueprintUrl();
+                  }
+                }}
+                placeholder="Or paste image URL (https://...)"
+                className="flex-1 px-2.5 py-1 rounded-md bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-sky-500"
+              />
+              <button
+                type="button"
+                onClick={handleApplyBlueprintUrl}
+                className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white font-medium text-xs"
+              >
+                Load
+              </button>
+            </div>
+
+            {layout.blueprintUrl && (
+              <>
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor={`bp-op-${uid}`} className="text-[11px] text-stone-600 dark:text-stone-400">
+                    Opacity
+                  </label>
+                  <input
+                    id={`bp-op-${uid}`}
+                    type="range"
+                    min={10}
+                    max={90}
+                    step={5}
+                    value={Math.round((layout.blueprintOpacity ?? 0.45) * 100)}
+                    onChange={(e) => updateGridSettings({ blueprintOpacity: Number(e.target.value) / 100 })}
+                    className="w-20 accent-sky-600"
+                  />
+                  <span className="font-mono text-[11px] w-8 text-stone-700 dark:text-stone-300">
+                    {Math.round((layout.blueprintOpacity ?? 0.45) * 100)}%
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateGridSettings({ blueprintFit: layout.blueprintFit === 'cover' ? 'contain' : 'cover' })
+                  }
+                  className="px-2 py-1 rounded-md bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 text-[11px] text-stone-700 dark:text-stone-300"
+                >
+                  Fit: {layout.blueprintFit === 'cover' ? 'Cover' : 'Contain'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowBlueprint((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 text-[11px] text-stone-700 dark:text-stone-300"
+                >
+                  {showBlueprint ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                  <span>{showBlueprint ? 'Visible' : 'Hidden'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => updateGridSettings({ blueprintUrl: undefined })}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Remove</span>
+                </button>
+              </>
+            )}
+
+            {blueprintError && (
+              <span className="text-[11px] text-rose-700 dark:text-rose-400 w-full">{blueprintError}</span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Main Split: Palette / Inspector Sidebar + Drafting Grid */}
@@ -1689,6 +1883,18 @@ export const ProjectLayoutPlanner: React.FC<ProjectLayoutPlannerProps> = ({
                 height={gridH}
                 fill={isDark ? '#1c1917' : '#ffffff'}
               />
+              {showBlueprint && layout.blueprintUrl && (
+                <image
+                  href={layout.blueprintUrl}
+                  x={rulerLeft}
+                  y={rulerTop}
+                  width={gridW}
+                  height={gridH}
+                  preserveAspectRatio={layout.blueprintFit === 'cover' ? 'xMidYMid slice' : 'xMidYMid meet'}
+                  opacity={layout.blueprintOpacity ?? 0.45}
+                  className="pointer-events-none"
+                />
+              )}
               <rect x={rulerLeft} y={rulerTop} width={gridW} height={gridH} fill={`url(#${minorPatternId})`} />
               <rect x={rulerLeft} y={rulerTop} width={gridW} height={gridH} fill={`url(#${majorPatternId})`} />
               <rect

@@ -5,9 +5,10 @@ import {
   MaterialItem,
   MaintenanceTask,
   ProjectRisk,
+  ResearchGuide,
   isBudgetEnabled,
 } from '../types/project';
-import { refineProjectWithAI, ProjectRefinementResult } from '../services/geminiService';
+import { refineProjectWithAI, ProjectRefinementResult, SkillContextExcerpt } from '../services/geminiService';
 import { OllamaConfig } from '../services/ollamaService';
 import {
   X,
@@ -21,6 +22,7 @@ import {
   ShieldAlert,
   ListChecks,
   Lightbulb,
+  BookOpen,
 } from 'lucide-react';
 
 interface AIRefineModalProps {
@@ -39,6 +41,8 @@ interface AIRefineModalProps {
   onUpdateOllamaConfig?: (next: OllamaConfig) => void;
   onOpenOllamaSettings?: () => void;
   initialInstruction?: string;
+  globalSkills?: ResearchGuide[];
+  initialSkillIds?: string[];
 }
 
 const REFINE_PRESETS = [
@@ -58,9 +62,12 @@ export const AIRefineModal: React.FC<AIRefineModalProps> = ({
   onUpdateOllamaConfig,
   onOpenOllamaSettings,
   initialInstruction,
+  globalSkills = [],
+  initialSkillIds,
 }) => {
   const [selectedPreset, setSelectedPreset] = useState('balanced');
   const [prompt, setPrompt] = useState(REFINE_PRESETS[0].prompt);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [isRefining, setIsRefining] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ProjectRefinementResult | null>(null);
@@ -73,10 +80,24 @@ export const AIRefineModal: React.FC<AIRefineModalProps> = ({
   const [pickTasks, setPickTasks] = useState<Record<number, boolean>>({});
   const [pickRisks, setPickRisks] = useState<Record<number, boolean>>({});
 
+  const availableSkills = React.useMemo(() => {
+    const map = new Map<string, { doc: ResearchGuide; scope: 'project' | 'global' }>();
+    for (const d of project.researchDocs || []) {
+      map.set(d.id, { doc: d, scope: 'project' });
+    }
+    for (const g of globalSkills) {
+      if (!map.has(g.id)) {
+        map.set(g.id, { doc: g, scope: 'global' });
+      }
+    }
+    return Array.from(map.values());
+  }, [project.researchDocs, globalSkills]);
+
   useEffect(() => {
     if (!isOpen) return;
     setError(null);
     setResult(null);
+    setSelectedSkillIds(initialSkillIds ? [...initialSkillIds] : []);
     if (initialInstruction && initialInstruction.trim()) {
       setSelectedPreset('custom');
       setPrompt(initialInstruction.trim());
@@ -84,7 +105,7 @@ export const AIRefineModal: React.FC<AIRefineModalProps> = ({
       setSelectedPreset('balanced');
       setPrompt(REFINE_PRESETS[0].prompt);
     }
-  }, [isOpen, project.id, initialInstruction]);
+  }, [isOpen, project.id, initialInstruction, initialSkillIds]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -108,11 +129,21 @@ export const AIRefineModal: React.FC<AIRefineModalProps> = ({
     setError(null);
     setResult(null);
     try {
+      const skillContext: SkillContextExcerpt[] = availableSkills
+        .filter((entry) => selectedSkillIds.includes(entry.doc.id))
+        .slice(0, 5)
+        .map((entry) => ({
+          title: entry.doc.title,
+          overview: entry.doc.overview || '',
+          howToSteps: entry.doc.howToSteps || [],
+          ambiguousNotes: entry.doc.ambiguousNotes || [],
+        }));
       const data = await refineProjectWithAI(
         {
           project,
           focus: selectedPreset,
           instruction: prompt.trim(),
+          ...(skillContext.length > 0 ? { skillContext } : {}),
         },
         ollamaConfig,
       );
@@ -294,6 +325,55 @@ export const AIRefineModal: React.FC<AIRefineModalProps> = ({
                 className="w-full px-3 py-2 rounded-xl bg-white dark:bg-stone-950 border border-paper-300 dark:border-stone-700 text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               />
             </div>
+
+            {availableSkills.length > 0 && (
+              <div className="space-y-1.5 rounded-xl border border-paper-300 dark:border-stone-750 bg-paper-100/70 dark:bg-stone-850/50 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-stone-800 dark:text-stone-200">
+                    <BookOpen className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    Attach Cached SKILL.md Context ({selectedSkillIds.length} selected)
+                  </span>
+                  {selectedSkillIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSkillIds([])}
+                      className="text-[10px] font-medium text-stone-500 hover:text-stone-900 dark:hover:text-stone-200"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pt-0.5">
+                  {availableSkills.map(({ doc, scope }) => {
+                    const checked = selectedSkillIds.includes(doc.id);
+                    return (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedSkillIds((prev) =>
+                            prev.includes(doc.id) ? prev.filter((id) => id !== doc.id) : [...prev, doc.id],
+                          )
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                          checked
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white dark:bg-stone-900 text-stone-700 dark:text-stone-300 border-paper-300 dark:border-stone-700 hover:border-emerald-500'
+                        }`}
+                      >
+                        {checked && <Check className="w-3 h-3" />}
+                        <span className="max-w-[180px] truncate">{doc.title}</span>
+                        {scope === 'global' && (
+                          <span className={`text-[9px] uppercase font-mono ${checked ? 'text-emerald-100' : 'text-stone-400'}`}>
+                            global
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="flex items-center justify-end gap-2">
               <button

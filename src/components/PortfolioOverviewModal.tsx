@@ -7,6 +7,8 @@ import {
   ArrowRight,
   Plus,
   ShieldAlert,
+  BookOpen,
+  Lightbulb,
 } from 'lucide-react';
 import {
   Project,
@@ -32,7 +34,10 @@ interface PortfolioOverviewModalProps {
   activeProjectId: string | null;
   resolvedRegion: ResolvedRegion;
   onSelectProject: (id: string) => void;
+  onSelectProjectTab?: (id: string, tab: 'research' | 'ideas' | 'tables' | 'maintenance') => void;
   onOpenNewProjectModal: () => void;
+  globalSkillsCount?: number;
+  profilesCount?: number;
 }
 
 export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
@@ -42,7 +47,10 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
   activeProjectId,
   resolvedRegion,
   onSelectProject,
+  onSelectProjectTab,
   onOpenNewProjectModal,
+  globalSkillsCount = 0,
+  profilesCount = 0,
 }) => {
   const targetCurrency: CurrencyCode = resolvedRegion.currency;
   const [fxSnapshot, setFxSnapshot] = useState<ExchangeRateSnapshot | null>(() =>
@@ -146,6 +154,8 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
         openRisks,
         criticalHighRisks,
         budgetAlerts,
+        skillsCount: (project.researchDocs || []).length,
+        ideasCount: (project.ideas || []).length,
       };
     });
   }, [projects, fxSnapshot, targetCurrency]);
@@ -161,6 +171,8 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
     const completedTasks = rows.reduce((sum, r) => sum + r.completedTasks, 0);
     const totalHighRisks = rows.reduce((sum, r) => sum + r.criticalHighRisks, 0);
     const totalOpenRisks = rows.reduce((sum, r) => sum + r.openRisks, 0);
+    const totalSkills = rows.reduce((sum, r) => sum + r.skillsCount, 0);
+    const totalIdeas = rows.reduce((sum, r) => sum + r.ideasCount, 0);
     return {
       budgetedCount: budgetedRows.length,
       convertibleCount,
@@ -171,6 +183,8 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
       taskPct: totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0,
       totalHighRisks,
       totalOpenRisks,
+      totalSkills,
+      totalIdeas,
     };
   }, [rows]);
 
@@ -271,7 +285,7 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
               </span>
             </div>
             <div className="p-4 rounded-xl bg-paper-100/80 dark:bg-stone-850 border border-paper-300 dark:border-stone-800">
-              <span className="text-[11px] text-stone-500 dark:text-stone-400 block">Open Risks Across Portfolio</span>
+              <span className="text-[11px] text-stone-500 dark:text-stone-400 block">Open Risks / Knowledge</span>
               <span className="text-xl font-extrabold font-mono tabular-nums text-stone-900 dark:text-stone-100 mt-1 flex items-center gap-2">
                 <span>{totals.totalOpenRisks}</span>
                 {totals.totalHighRisks > 0 && (
@@ -280,8 +294,8 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
                   </span>
                 )}
               </span>
-              <span className="text-[10px] text-stone-500 dark:text-stone-400">
-                {projects.length} active project{projects.length === 1 ? '' : 's'}
+              <span className="text-[10px] text-stone-500 dark:text-stone-400 block mt-0.5">
+                {totals.totalSkills} skills ({globalSkillsCount} global) · {totals.totalIdeas} ideas{profilesCount > 0 ? ` · ${profilesCount} profiles` : ''}
               </span>
             </div>
           </div>
@@ -358,9 +372,16 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
                             {formatMoney(r.plannedDisplay, r.displayCurrency, { whole: true, locale })}
                           </span>
                         </div>
-                        <div className="h-2 rounded-full bg-paper-200 dark:bg-stone-800 overflow-hidden">
+                        <div
+                          className="h-2 rounded-full bg-paper-200 dark:bg-stone-800 overflow-hidden"
+                          role="progressbar"
+                          aria-label={`${r.project.name} budget spend`}
+                          aria-valuenow={Math.round(spendBarPct)}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                        >
                           <div
-                            className={`h-full rounded-full transition-all ${
+                            className={`h-full rounded-full pt-progress-fill ${
                               isOverBudget ? 'bg-rose-500' : r.spentPct >= 85 ? 'bg-amber-500' : 'bg-emerald-500'
                             }`}
                             style={{ width: `${spendBarPct}%` }}
@@ -377,17 +398,27 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
                     {/* Progress Bars */}
                     <div className="grid grid-cols-3 gap-2.5 pt-1">
                       {[
-                        { label: 'Components', pct: r.componentPct, sub: `${r.readyComponents}/${r.totalComponents}`, color: 'bg-teal-500' },
-                        { label: 'Materials', pct: r.materialPct, sub: `${r.acquiredMaterials}/${r.totalMaterials}`, color: 'bg-sky-500' },
-                        { label: 'Tasks', pct: r.taskPct, sub: `${r.completedTasks}/${r.totalTasks}`, color: 'bg-emerald-500' },
+                        { label: 'Components', pct: r.componentPct, sub: `${r.readyComponents}/${r.totalComponents}`, color: 'bg-teal-500', delayClass: 'pt-delay-1' },
+                        { label: 'Materials', pct: r.materialPct, sub: `${r.acquiredMaterials}/${r.totalMaterials}`, color: 'bg-sky-500', delayClass: 'pt-delay-2' },
+                        { label: 'Tasks', pct: r.taskPct, sub: `${r.completedTasks}/${r.totalTasks}`, color: 'bg-emerald-500', delayClass: 'pt-delay-3' },
                       ].map((bar) => (
                         <div key={bar.label} className="space-y-1">
                           <div className="flex items-center justify-between text-[10px]">
                             <span className="text-stone-500 dark:text-stone-400">{bar.label}</span>
                             <span className="font-mono font-semibold text-stone-800 dark:text-stone-200">{bar.pct}%</span>
                           </div>
-                          <div className="h-1.5 rounded-full bg-paper-200 dark:bg-stone-800 overflow-hidden">
-                            <div className={`h-full rounded-full ${bar.color}`} style={{ width: `${bar.pct}%` }} />
+                          <div
+                            className="h-1.5 rounded-full bg-paper-200 dark:bg-stone-800 overflow-hidden"
+                            role="progressbar"
+                            aria-label={`${r.project.name} ${bar.label} progress`}
+                            aria-valuenow={bar.pct}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                          >
+                            <div
+                              className={`h-full rounded-full pt-progress-fill ${bar.delayClass} ${bar.pct >= 100 ? 'pt-progress-fill-complete' : ''} ${bar.color}`}
+                              style={{ width: `${bar.pct}%` }}
+                            />
                           </div>
                           <span className="block text-[9px] font-mono text-stone-400 dark:text-stone-500">{bar.sub}</span>
                         </div>
@@ -413,9 +444,42 @@ export const PortfolioOverviewModal: React.FC<PortfolioOverviewModalProps> = ({
                           <span className="text-emerald-700 dark:text-emerald-400 font-medium">On track</span>
                         )}
                       </div>
-                      <span className="font-mono text-stone-500 dark:text-stone-400">
-                        Timeline {r.timelineAvgProgress}%
-                      </span>
+                      <div className="flex items-center gap-2.5">
+                        {(r.skillsCount > 0 || onSelectProjectTab) && (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (onSelectProjectTab) {
+                                onSelectProjectTab(r.project.id, 'research');
+                                onClose();
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if ((e.key === 'Enter' || e.key === ' ') && onSelectProjectTab) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                onSelectProjectTab(r.project.id, 'research');
+                                onClose();
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 text-stone-600 dark:text-stone-300 hover:text-emerald-700 dark:hover:text-emerald-400 font-medium"
+                          >
+                            <BookOpen className="w-3 h-3" />
+                            {r.skillsCount} skills
+                          </span>
+                        )}
+                        {r.ideasCount > 0 && (
+                          <span className="inline-flex items-center gap-1 text-stone-500 dark:text-stone-400">
+                            <Lightbulb className="w-3 h-3" />
+                            {r.ideasCount}
+                          </span>
+                        )}
+                        <span className="font-mono text-stone-500 dark:text-stone-400">
+                          Timeline {r.timelineAvgProgress}%
+                        </span>
+                      </div>
                     </div>
                   </button>
                 );

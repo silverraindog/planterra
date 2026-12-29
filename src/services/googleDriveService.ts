@@ -1,6 +1,6 @@
 import { getAccessToken } from './authService';
 import { exportDatabaseBinary, importDatabaseBinary } from './sqliteService';
-import { Project } from '../types/project';
+import { LocalInstructionProfile, Project, ResearchGuide } from '../types/project';
 import {
   generateMarkdownReport,
   defaultExportOptions,
@@ -228,6 +228,26 @@ export async function inspectDriveSQLiteBackup(fileId: string): Promise<Project[
   return await inspectProjectsFromBinary(bytes);
 }
 
+export async function inspectDriveSQLiteBackupFull(fileId: string): Promise<{
+  projects: Project[];
+  globalSkills: ResearchGuide[];
+  profiles: LocalInstructionProfile[];
+  activeProfileId: string | null;
+}> {
+  const { inspectProjectsFromBinary, inspectGlobalDataFromBinary } = await import('./sqliteService');
+  const bytes = await fetchDriveSQLiteBinary(fileId);
+  const [projects, globalData] = await Promise.all([
+    inspectProjectsFromBinary(bytes),
+    inspectGlobalDataFromBinary(bytes),
+  ]);
+  return {
+    projects,
+    globalSkills: globalData.globalSkills,
+    profiles: globalData.profiles,
+    activeProfileId: globalData.activeProfileId,
+  };
+}
+
 export const AUTO_BACKUP_STORAGE_KEY = 'planterra_drive_auto_backup';
 export const LAST_BACKUP_STORAGE_KEY = 'planterra_drive_last_backup_at';
 
@@ -283,7 +303,8 @@ function summarizeProject(p: Project): string {
   const matCount = p.materials?.length || 0;
   const taskCount = p.maintenanceTasks?.length || 0;
   const expCount = p.expenses?.length || 0;
-  return `${matCount} mat · ${taskCount} tasks · ${expCount} exp`;
+  const skillCount = p.researchDocs?.length || 0;
+  return `${matCount} mat · ${taskCount} tasks · ${expCount} exp${skillCount > 0 ? ` · ${skillCount} skills` : ''}`;
 }
 
 function projectFingerprint(p: Project): string {
@@ -299,6 +320,8 @@ function projectFingerprint(p: Project): string {
     risks: p.risks?.length || 0,
     guide: p.constructionGuide?.length || 0,
     photos: p.workPhotos?.length || 0,
+    ideas: p.ideas?.length || 0,
+    researchDocs: p.researchDocs?.length || 0,
   });
 }
 

@@ -77,6 +77,9 @@ export interface ProjectLayout {
   unit: LayoutUnit;
   showLabels: boolean;
   showCoordinates: boolean;
+  blueprintUrl?: string;
+  blueprintOpacity?: number;
+  blueprintFit?: 'contain' | 'cover';
   markers: LayoutMarker[];
 }
 
@@ -834,6 +837,19 @@ export interface ProjectIdea {
 }
 
 export type ResearchTemplatePreset = 'howto-101' | 'skill-md' | 'reference-brief' | 'custom';
+export type DistillationMode = 'concise' | 'detailed' | 'structured';
+
+export interface LocalInstructionProfile {
+  id: string;
+  name: string;
+  description: string;
+  model?: string;
+  systemInstruction: string;
+  defaultTemplate: ResearchTemplatePreset;
+  defaultTags: string[];
+  distillationMode: DistillationMode;
+  updatedAt: string;
+}
 
 export interface ResearchSection {
   heading: string;
@@ -850,9 +866,17 @@ export interface ResearchGuide {
   template: ResearchTemplatePreset;
   overview: string;
   sections: ResearchSection[];
+  howToSteps?: string[];
+  ambiguousNotes?: string[];
   markdown: string;
   sourceExcerpt?: string;
-  sourceType: 'url' | 'paste';
+  cachedText?: string;
+  cachedAt?: string;
+  crawledUrls?: string[];
+  sourceType: 'url' | 'paste' | 'distillation';
+  distilledFromIds?: string[];
+  instructionProfileId?: string;
+  instructionProfileName?: string;
   engineUsed: 'ollama' | 'gemini';
   modelUsed?: string;
   createdAt: string;
@@ -896,6 +920,7 @@ export interface Project {
   // AI synthesized content
   summary: string;
   constructionGuide: string[];
+  completedGuideSteps?: number[];
   tipsAndPitfalls: string[];
   
   // Dynamic structured tables

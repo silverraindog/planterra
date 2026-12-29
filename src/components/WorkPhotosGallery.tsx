@@ -21,11 +21,16 @@ import { Project, ProjectWorkPhoto, parseIsoDateUtc, toLocalIsoDate } from '../t
 import { CameraCaptureModal } from './CameraCaptureModal';
 import { ReceiptViewerModal } from './ReceiptViewerModal';
 import { compressImage, formatBytes } from '../services/imageCompressionService';
+import { OllamaConfig, analyzeWorkPhotoWithOllama } from '../services/ollamaService';
+import { ToastTone } from './FeedbackUI';
 
 interface WorkPhotosGalleryProps {
   project: Project;
   theme: 'dark' | 'light';
   onUpdateWorkPhotos: (photos: ProjectWorkPhoto[]) => void;
+  ollamaConfig?: OllamaConfig;
+  onOpenOllamaSettings?: () => void;
+  onNotify?: (message: string, tone?: ToastTone, title?: string) => void;
 }
 
 const DEFAULT_STAGES = [
@@ -61,6 +66,9 @@ export const WorkPhotosGallery: React.FC<WorkPhotosGalleryProps> = ({
   project,
   theme,
   onUpdateWorkPhotos,
+  ollamaConfig,
+  onOpenOllamaSettings,
+  onNotify,
 }) => {
   const photos = project.workPhotos || [];
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -87,9 +95,10 @@ export const WorkPhotosGallery: React.FC<WorkPhotosGalleryProps> = ({
   // Delete confirmation
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Upload status indicator
+  // Upload & Vision AI status indicator
   const [isProcessingUpload, setIsProcessingUpload] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [analyzingPhotoId, setAnalyzingPhotoId] = useState<string | null>(null);
 
   // Synthesize expense work photos into the view if user requested
   const allMergedPhotos = useMemo(() => {
@@ -233,6 +242,47 @@ export const WorkPhotosGallery: React.FC<WorkPhotosGalleryProps> = ({
     setEditCaption(photo.caption || '');
     setEditStage(photo.stageOrPhase || DEFAULT_STAGES[0]);
     setEditDate(photo.date);
+  };
+
+  const handleAnalyzePhotoVision = async (photo: ProjectWorkPhoto, fillModalOnly = false) => {
+    if (!ollamaConfig?.endpoint || !ollamaConfig?.selectedModel) {
+      onNotify?.('Configure Local Ollama endpoint & a vision model in Settings to describe site photos.', 'info', 'Ollama Vision');
+      onOpenOllamaSettings?.();
+      return;
+    }
+    setAnalyzingPhotoId(photo.id);
+    setUploadError(null);
+    try {
+      const result = await analyzeWorkPhotoWithOllama({
+        endpoint: ollamaConfig.endpoint,
+        model: ollamaConfig.selectedModel,
+        imageDataUrl: photo.imageUrl,
+        projectName: project.name,
+        availableStages: DEFAULT_STAGES,
+      });
+      if (fillModalOnly) {
+        if (result.title) setEditTitle(result.title);
+        if (result.stageOrPhase) setEditStage(result.stageOrPhase);
+        if (result.caption) setEditCaption(result.caption);
+      } else {
+        const updated = photos.map((p) =>
+          p.id === photo.id
+            ? {
+                ...p,
+                title: result.title || p.title,
+                stageOrPhase: result.stageOrPhase || p.stageOrPhase,
+                caption: result.caption || p.caption,
+              }
+            : p
+        );
+        onUpdateWorkPhotos(updated);
+      }
+      onNotify?.('Updated work photo title, stage, and caption from Ollama Vision.', 'success', 'Photo Described');
+    } catch (err: any) {
+      setUploadError(err?.message || 'Ollama Vision could not analyze this photo. Check that your model supports images.');
+    } finally {
+      setAnalyzingPhotoId(null);
+    }
   };
 
   // Save edit
@@ -433,6 +483,20 @@ export const WorkPhotosGallery: React.FC<WorkPhotosGalleryProps> = ({
                         {!isSynthetic && (
                           <button
                             type="button"
+                            disabled={analyzingPhotoId === photo.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleAnalyzePhotoVision(photo, false);
+                            }}
+                            className="p-1 rounded-md bg-white/85 hover:bg-amber-400 text-amber-700 hover:text-stone-950 transition-colors disabled:opacity-50"
+                            title="Describe & tag with Ollama Vision"
+                          >
+                            <Sparkles className={`w-3.5 h-3.5 ${analyzingPhotoId === photo.id ? 'animate-spin' : ''}`} />
+                          </button>
+                        )}
+                        {!isSynthetic && (
+                          <button
+                            type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               openEditModal(photo);
@@ -622,18 +686,31 @@ export const WorkPhotosGallery: React.FC<WorkPhotosGalleryProps> = ({
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
         >
           <div className="bg-paper-50 dark:bg-stone-900 border border-paper-300 dark:border-stone-800 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-paper-200 dark:border-stone-800">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-paper-200 dark:border-stone-800 gap-2">
               <h3 className="text-sm font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
                 <Pencil className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                 <span>Edit Photo Details</span>
               </h3>
-              <button
-                type="button"
-                onClick={() => setEditingPhoto(null)}
-                className="p-1 text-stone-400 hover:text-stone-800 dark:hover:text-stone-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                {!editingPhoto.id.startsWith('exp-work-') && (
+                  <button
+                    type="button"
+                    disabled={analyzingPhotoId === editingPhoto.id}
+                    onClick={() => void handleAnalyzePhotoVision(editingPhoto, true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold text-amber-800 dark:text-amber-300 transition-colors disabled:opacity-50"
+                  >
+                    <Sparkles className={`w-3 h-3 ${analyzingPhotoId === editingPhoto.id ? 'animate-spin' : ''}`} />
+                    <span>{analyzingPhotoId === editingPhoto.id ? 'Analyzing…' : 'Auto-Describe (Vision)'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setEditingPhoto(null)}
+                  className="p-1 text-stone-400 hover:text-stone-800 dark:hover:text-stone-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <form onSubmit={handleSaveEdit} className="p-5 space-y-4 text-xs">
