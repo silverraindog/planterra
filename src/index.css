@@ -43,6 +43,21 @@
     }
   }
 
+  @keyframes pt-slide-down {
+    from {
+      transform: translateY(-16px);
+      opacity: 0;
+    }
+    to {
+      transform: translateY(0);
+      opacity: 1;
+    }
+  }
+
+  .pt-slide-down {
+    animation: pt-slide-down 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
   @keyframes pt-check-pop {
     0% {
       transform: scale(0.76);

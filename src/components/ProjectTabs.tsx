@@ -37,6 +37,9 @@ import { IdeasAndImagesPanel } from './IdeasAndImagesPanel';
 import { ResearchLibraryPanel } from './ResearchLibraryPanel';
 import { ImplementationGuidePanel } from './ImplementationGuidePanel';
 import { DevConsolePanels } from './DevConsolePanels';
+import { ExecutiveAnalyticsPanel } from './ExecutiveAnalyticsPanel';
+import { ThreeSiteWalkthroughPanel } from './ThreeSiteWalkthroughPanel';
+import { IoTTelemetryPanel } from './IoTTelemetryPanel';
 import { ConfirmDialogOptions, ToastTone } from './FeedbackUI';
 import { OllamaConfig, OllamaModelInfo } from '../services/ollamaService';
 import { sanitizeIdeaImageUrl } from '../services/webIdeasService';
@@ -97,6 +100,8 @@ import {
   Hammer,
   Activity,
   ShoppingCart,
+  TrendingUp,
+  Box,
 } from 'lucide-react';
 
 interface ProjectTabsProps {
@@ -125,7 +130,7 @@ interface ProjectTabsProps {
   onOpenRefineWithIdea?: (idea: ProjectIdea) => void;
   onDuplicateProject?: () => void;
   onOpenShoppingList?: () => void;
-  requestedTab?: { tab: 'overview' | 'ideas' | 'research' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'; nonce: number } | null;
+  requestedTab?: { tab: 'overview' | 'ideas' | 'research' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'analytics' | 'walkthrough' | 'telemetry' | 'sqlite' | 'mcp' | 'rig' | 'tauri'; nonce: number } | null;
   onNotify?: (message: string, tone?: ToastTone, title?: string) => void;
   onConfirm?: (options: ConfirmDialogOptions) => Promise<boolean>;
 }
@@ -160,7 +165,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
   onNotify,
   onConfirm,
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'ideas' | 'research' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'ideas' | 'research' | 'tables' | 'budget' | 'photos' | 'layout' | 'gantt' | 'schedule' | 'maintenance' | 'risks' | 'guide' | 'analytics' | 'walkthrough' | 'telemetry' | 'sqlite' | 'mcp' | 'rig' | 'tauri'>('overview');
   const [openPhaseMenu, setOpenPhaseMenu] = useState<'plan' | 'build' | 'track' | 'dev' | null>(null);
   const phaseNavRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -1165,7 +1170,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           (project.workPhotos?.length || 0) +
           (trackCosts ? project.expenses?.filter((e) => e.workPhotoUrl)?.length || 0 : 0);
         const tabItems: Record<
-          'ideas' | 'research' | 'layout' | 'tables' | 'guide' | 'gantt' | 'schedule' | 'budget' | 'maintenance' | 'photos' | 'risks' | 'sqlite' | 'mcp' | 'rig' | 'tauri',
+          'ideas' | 'research' | 'layout' | 'tables' | 'guide' | 'gantt' | 'schedule' | 'budget' | 'maintenance' | 'photos' | 'risks' | 'analytics' | 'walkthrough' | 'telemetry' | 'sqlite' | 'mcp' | 'rig' | 'tauri',
           { id: typeof activeTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }>; count?: string; alertTone?: boolean }
         > = {
           ideas: {
@@ -1255,6 +1260,9 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             count: openRisksCount > 0 ? `${openRisksCount}` : undefined,
             alertTone: highCriticalRisksCount > 0,
           },
+          analytics: { id: 'analytics', label: 'Executive Analytics', shortLabel: 'Analytics', icon: TrendingUp },
+          walkthrough: { id: 'walkthrough', label: '3D Site Walkthrough', shortLabel: '3D View', icon: Box },
+          telemetry: { id: 'telemetry', label: 'IoT Telemetry & Pricing', shortLabel: 'Telemetry', icon: Activity },
           sqlite: { id: 'sqlite', label: 'SQLite Console', shortLabel: 'SQLite', icon: Database },
           mcp: { id: 'mcp', label: 'MCP Inspector', shortLabel: 'MCP', icon: Terminal },
           rig: { id: 'rig', label: 'Rig.rs Architecture', shortLabel: 'Rig.rs', icon: Cpu },
@@ -1272,7 +1280,7 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
             key: 'plan',
             label: 'Plan',
             icon: Compass,
-            tabs: [tabItems.ideas, tabItems.research, tabItems.layout],
+            tabs: [tabItems.ideas, tabItems.research, tabItems.layout, tabItems.walkthrough],
             alertCount: 0,
           },
           {
@@ -1291,6 +1299,8 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
               tabItems.maintenance,
               tabItems.photos,
               tabItems.risks,
+              tabItems.analytics,
+              tabItems.telemetry,
             ],
             alertCount: (trackCosts ? urgentBudgetAlertCount : 0) + highCriticalRisksCount,
           },
@@ -2590,6 +2600,36 @@ export const ProjectTabs: React.FC<ProjectTabsProps> = ({
           onToggleStep={handleToggleGuideStep}
           onSetAllSteps={handleSetAllGuideSteps}
           onJumpToGantt={() => setActiveTab('gantt')}
+        />
+      )}
+
+      {/* TAB: EXECUTIVE ANALYTICS */}
+      {activeTab === 'analytics' && (
+        <ExecutiveAnalyticsPanel
+          key={project.id}
+          project={project}
+          allProjects={allProjects}
+          resolvedRegion={resolvedRegion}
+          onNotify={notify}
+        />
+      )}
+
+      {/* TAB: 3D SITE WALKTHROUGH */}
+      {activeTab === 'walkthrough' && (
+        <ThreeSiteWalkthroughPanel
+          key={project.id}
+          project={project}
+          theme={theme}
+          onNotify={notify}
+        />
+      )}
+
+      {/* TAB: IOT TELEMETRY & PRICING */}
+      {activeTab === 'telemetry' && (
+        <IoTTelemetryPanel
+          key={project.id}
+          project={project}
+          onNotify={notify}
         />
       )}
 

@@ -33,6 +33,16 @@ import {
   stripDataUrlBase64Prefix,
 } from '../services/ollamaService';
 import { applyBackupMerge, computeBackupDiff } from '../services/googleDriveService';
+import {
+  buildReadmeBadgeBlock,
+  buildWorkflowActionUrl,
+  buildWorkflowBadgeUrl,
+  buildWorkflowSnippets,
+  formatAssetSize,
+  getGitHubUrls,
+  normalizeGitHubRepo,
+  STANDARD_WORKFLOWS,
+} from '../services/githubService';
 
 function createFixtureProject(overrides: Partial<Project> = {}): Project {
   const base: Project = {
@@ -402,3 +412,86 @@ describe('researchService, ollamaService & googleDriveService helpers', () => {
     expect(merged.mergedAll.map((p) => p.name)).toContain('Solar Kiln');
   });
 });
+
+describe('githubService — Repo normalization, workflow badge generation & status monitor links', () => {
+  it('normalizes GitHub repo formats and strips extraneous URLs, .git suffix, and trailing slashes', () => {
+    expect(normalizeGitHubRepo('owner/repo')).toBe('owner/repo');
+    expect(normalizeGitHubRepo('https://github.com/my-org/my-project.git')).toBe('my-org/my-project');
+    expect(normalizeGitHubRepo('http://www.github.com/my-org/my-project/')).toBe('my-org/my-project');
+    expect(normalizeGitHubRepo('invalid repo with spaces')).toBeNull();
+    expect(normalizeGitHubRepo('')).toBeNull();
+  });
+
+  it('generates standard GitHub URLs including release and CI workflow paths', () => {
+    const urls = getGitHubUrls('planterra-labs/planterra');
+    expect(urls).not.toBeNull();
+    expect(urls?.releaseWorkflowUrl).toBe(
+      'https://github.com/planterra-labs/planterra/actions/workflows/release-and-package.yml'
+    );
+    expect(urls?.releaseBadgeUrl).toBe(
+      'https://github.com/planterra-labs/planterra/actions/workflows/release-and-package.yml/badge.svg'
+    );
+    expect(urls?.ciBadgeUrl).toBe(
+      'https://github.com/planterra-labs/planterra/actions/workflows/ci.yml/badge.svg'
+    );
+    expect(urls?.imageRef).toBe('ghcr.io/planterra-labs/planterra');
+  });
+
+  it('constructs customizable workflow badge URLs with branch, event, style, and label params', () => {
+    const badgeUrl = buildWorkflowBadgeUrl('my-org/my-app', {
+      workflow: 'ci.yml',
+      branch: 'main',
+      event: 'push',
+      style: 'for-the-badge',
+      label: 'Build Status',
+    });
+    expect(badgeUrl).toContain('https://github.com/my-org/my-app/actions/workflows/ci.yml/badge.svg');
+    expect(badgeUrl).toContain('branch=main');
+    expect(badgeUrl).toContain('event=push');
+    expect(badgeUrl).toContain('style=for-the-badge');
+    expect(badgeUrl).toContain('label=Build+Status');
+
+    const cacheBusted = buildWorkflowBadgeUrl('my-org/my-app', { workflow: 'release.yml' }, 123456789);
+    expect(cacheBusted).toContain('t=123456789');
+  });
+
+  it('generates Markdown, HTML, and raw URL snippets for badges with custom labels or fallbacks', () => {
+    const snippets = buildWorkflowSnippets('my-org/my-app', {
+      workflow: 'release-and-package.yml',
+      branch: 'release',
+    });
+    expect(snippets.actionUrl).toBe(
+      'https://github.com/my-org/my-app/actions/workflows/release-and-package.yml'
+    );
+    expect(snippets.markdown).toContain('[![release and package]');
+    expect(snippets.html).toContain('<a href="https://github.com/my-org/my-app/actions/workflows/release-and-package.yml">');
+    expect(snippets.html).toContain('<img src="https://github.com/my-org/my-app/actions/workflows/release-and-package.yml/badge.svg?branch=release"');
+
+    expect(formatAssetSize(1024 * 512)).toBe('512.0 KB');
+    expect(formatAssetSize(1024 * 1024 * 4.5)).toBe('4.5 MB');
+    expect(formatAssetSize(0)).toBe('—');
+  });
+
+  it('generates multi-badge README integration blocks in Markdown and HTML formats', () => {
+    expect(STANDARD_WORKFLOWS.length).toBeGreaterThanOrEqual(3);
+    expect(STANDARD_WORKFLOWS.map((w) => w.file)).toContain('release-and-package.yml');
+    expect(STANDARD_WORKFLOWS.map((w) => w.file)).toContain('ci.yml');
+    expect(STANDARD_WORKFLOWS.map((w) => w.file)).toContain('pages.yml');
+
+    const mdBlock = buildReadmeBadgeBlock('my-org/my-app', undefined, 'markdown');
+    expect(mdBlock).toContain('[![Release & Package]');
+    expect(mdBlock).toContain('[![CI Check]');
+    expect(mdBlock).toContain('[![GitHub Pages]');
+    expect(mdBlock.split('\n')).toHaveLength(3);
+
+    const htmlBlock = buildReadmeBadgeBlock('my-org/my-app', undefined, 'html');
+    expect(htmlBlock).toContain('<p align="left">');
+    expect(htmlBlock).toContain('<a href="https://github.com/my-org/my-app/actions/workflows/release-and-package.yml">');
+    expect(htmlBlock).toContain('<a href="https://github.com/my-org/my-app/actions/workflows/ci.yml">');
+    expect(htmlBlock).toContain('</p>');
+
+    expect(buildReadmeBadgeBlock('', undefined, 'markdown')).toBe('');
+  });
+});
+
+

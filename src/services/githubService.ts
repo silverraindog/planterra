@@ -75,8 +75,8 @@ export function getGitHubUrls(repo: string) {
   return {
     repo: clean,
     repoUrl: base,
-    releaseWorkflowUrl: `${base}/actions/workflows/release.yml`,
-    releaseBadgeUrl: `${base}/actions/workflows/release.yml/badge.svg`,
+    releaseWorkflowUrl: `${base}/actions/workflows/release-and-package.yml`,
+    releaseBadgeUrl: `${base}/actions/workflows/release-and-package.yml/badge.svg`,
     ciWorkflowUrl: `${base}/actions/workflows/ci.yml`,
     ciBadgeUrl: `${base}/actions/workflows/ci.yml/badge.svg`,
     releasesUrl: `${base}/releases`,
@@ -87,6 +87,98 @@ export function getGitHubUrls(repo: string) {
       `${base}/compare/${encodeURIComponent(fromTag)}...${encodeURIComponent(toTag)}`,
   };
 }
+
+export interface WorkflowBadgeOptions {
+  workflow: string;
+  branch?: string;
+  event?: string;
+  style?: 'flat' | 'flat-square' | 'for-the-badge' | 'plastic' | 'social' | string;
+  label?: string;
+}
+
+export function buildWorkflowBadgeUrl(repo: string, options: WorkflowBadgeOptions, cacheBust?: number): string {
+  const clean = normalizeGitHubRepo(repo);
+  if (!clean) return '';
+  const wf = options.workflow.trim().replace(/^\/+/, '');
+  const url = new URL(`https://github.com/${clean}/actions/workflows/${wf}/badge.svg`);
+  if (options.branch?.trim()) url.searchParams.set('branch', options.branch.trim());
+  if (options.event?.trim()) url.searchParams.set('event', options.event.trim());
+  if (options.style?.trim() && options.style !== 'flat') url.searchParams.set('style', options.style.trim());
+  if (options.label?.trim()) url.searchParams.set('label', options.label.trim());
+  if (cacheBust) url.searchParams.set('t', String(cacheBust));
+  return url.toString();
+}
+
+export function buildWorkflowActionUrl(repo: string, workflow: string): string {
+  const clean = normalizeGitHubRepo(repo);
+  if (!clean) return '';
+  const wf = workflow.trim().replace(/^\/+/, '');
+  return `https://github.com/${clean}/actions/workflows/${wf}`;
+}
+
+export function buildWorkflowSnippets(repo: string, options: WorkflowBadgeOptions) {
+  const badgeUrl = buildWorkflowBadgeUrl(repo, options);
+  const actionUrl = buildWorkflowActionUrl(repo, options.workflow);
+  const title = options.label?.trim() || options.workflow.replace(/\.ya?ml$/i, '').replace(/[-_]/g, ' ');
+  return {
+    badgeUrl,
+    actionUrl,
+    markdown: `[![${title}](${badgeUrl})](${actionUrl})`,
+    html: `<a href="${actionUrl}"><img src="${badgeUrl}" alt="${title}" /></a>`,
+    rawUrl: badgeUrl,
+  };
+}
+
+export interface StandardWorkflowItem {
+  name: string;
+  file: string;
+  description: string;
+  defaultLabel: string;
+}
+
+export const STANDARD_WORKFLOWS: readonly StandardWorkflowItem[] = [
+  {
+    name: 'Release & Package',
+    file: 'release-and-package.yml',
+    description: 'Builds cross-platform Tauri binaries (.msi, .exe, .dmg, .app.tar.gz, .AppImage, .deb, .rpm), Web artifact, and GHCR container.',
+    defaultLabel: 'Release & Package',
+  },
+  {
+    name: 'CI Verification',
+    file: 'ci.yml',
+    description: 'TypeScript strict compiler check, linter rules, and Vitest automated test suite.',
+    defaultLabel: 'CI Check',
+  },
+  {
+    name: 'GitHub Pages',
+    file: 'pages.yml',
+    description: 'Builds and deploys static demo workspace to GitHub Pages environment.',
+    defaultLabel: 'GitHub Pages',
+  },
+];
+
+export function buildReadmeBadgeBlock(
+  repo: string,
+  workflows: Array<{ workflow: string; label?: string; branch?: string; event?: string; style?: string }> = STANDARD_WORKFLOWS.map((w) => ({
+    workflow: w.file,
+    label: w.defaultLabel,
+  })),
+  format: 'markdown' | 'html' = 'markdown'
+): string {
+  const clean = normalizeGitHubRepo(repo);
+  if (!clean) return '';
+  if (format === 'markdown') {
+    return workflows
+      .map((w) => buildWorkflowSnippets(clean, { workflow: w.workflow, label: w.label, branch: w.branch, event: w.event, style: w.style }).markdown)
+      .join('\n');
+  }
+
+  const tags = workflows
+    .map((w) => `  ${buildWorkflowSnippets(clean, { workflow: w.workflow, label: w.label, branch: w.branch, event: w.event, style: w.style }).html}`)
+    .join('\n');
+  return `<p align="left">\n${tags}\n</p>`;
+}
+
 
 function isSafeHttpsUrl(value: unknown): value is string {
   if (typeof value !== 'string') return false;

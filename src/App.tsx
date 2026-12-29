@@ -1061,7 +1061,7 @@ export default function App() {
       {availableUpdate && dismissedUpdateTag !== availableUpdate.tagName && (
         <div
           role="status"
-          className="bg-emerald-50 dark:bg-emerald-950/70 border-b border-emerald-200 dark:border-emerald-800/80 px-4 py-2"
+          className="bg-emerald-50 dark:bg-emerald-950/70 border-b border-emerald-200 dark:border-emerald-800/80 px-4 py-2 pt-slide-down"
         >
           <div className="max-w-7xl mx-auto flex items-center justify-between gap-3 flex-wrap text-xs">
             <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 min-w-0">

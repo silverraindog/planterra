@@ -16,6 +16,10 @@ import {
   SlidersHorizontal,
   Sun,
   X,
+  Activity,
+  Code2,
+  FileText,
+  Sparkles,
 } from 'lucide-react';
 import { CurrencyCode, SUPPORTED_CURRENCIES, getCurrencyMeta, isSupportedCurrency } from '../types/project';
 import { formatMoney } from '../services/currencyService';
@@ -33,6 +37,12 @@ import {
   formatAssetSize,
   getGitHubUrls,
   normalizeGitHubRepo,
+  buildWorkflowBadgeUrl,
+  buildWorkflowActionUrl,
+  buildWorkflowSnippets,
+  buildReadmeBadgeBlock,
+  STANDARD_WORKFLOWS,
+  WorkflowBadgeOptions,
 } from '../services/githubService';
 import {
   DEFAULT_OLLAMA_ENDPOINT,
@@ -108,6 +118,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [latestRelease, setLatestRelease] = useState<GitHubLatestRelease | null>(null);
   const [isCheckingRelease, setIsCheckingRelease] = useState(false);
   const [releaseError, setReleaseError] = useState<string | null>(null);
+  const [badgeWorkflowPreset, setBadgeWorkflowPreset] = useState<'release-and-package.yml' | 'ci.yml' | 'pages.yml' | 'custom'>('release-and-package.yml');
+  const [badgeCustomWorkflow, setBadgeCustomWorkflow] = useState('');
+  const [badgeBranchPreset, setBadgeBranchPreset] = useState<'' | 'main' | 'master' | 'release' | 'dev' | 'custom'>('');
+  const [badgeCustomBranch, setBadgeCustomBranch] = useState('');
+  const [badgeEvent, setBadgeEvent] = useState('');
+  const [badgeStyle, setBadgeStyle] = useState('flat');
+  const [badgeLabel, setBadgeLabel] = useState('');
+  const [badgeSnippetFormat, setBadgeSnippetFormat] = useState<'markdown' | 'html' | 'url' | 'all-md' | 'all-html'>('markdown');
+  const [copiedSnippetKey, setCopiedSnippetKey] = useState<string | null>(null);
+  const [previewTheme, setPreviewTheme] = useState<'light' | 'dark'>(() => (theme === 'dark' ? 'dark' : 'light'));
+  const [statusPollNonce, setStatusPollNonce] = useState(() => Date.now());
+  const [isRefreshingMonitor, setIsRefreshingMonitor] = useState(false);
+
+  const handleCopySnippet = (text: string, key: string) => {
+    if (!text) return;
+    try {
+      void navigator.clipboard.writeText(text);
+      setCopiedSnippetKey(key);
+      setTimeout(() => {
+        setCopiedSnippetKey((curr) => (curr === key ? null : curr));
+      }, 2200);
+    } catch {
+      // Ignore clipboard write failures gracefully
+    }
+  };
   const ollamaSectionRef = useRef<HTMLElement | null>(null);
   const githubSectionRef = useRef<HTMLElement | null>(null);
   const skipNextOllamaErrorResetRef = useRef(false);
@@ -956,165 +991,737 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
             </form>
 
+            {!ghUrls && (
+              <div className="flex items-center gap-2 pt-0.5 text-xs">
+                <span className="text-stone-500 dark:text-stone-400">Try a demo repository:</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRepoInput('planterra-labs/planterra');
+                    setRepoError(null);
+                    onUpdateGitHubRepo('planterra-labs/planterra');
+                  }}
+                  className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>planterra-labs/planterra</span>
+                </button>
+              </div>
+            )}
+
             {repoError && (
               <p role="alert" className="text-xs text-rose-700 dark:text-rose-400">
                 {repoError}
               </p>
             )}
 
-            {ghUrls ? (
-              <div className="rounded-xl bg-paper-100/90 dark:bg-stone-950/60 border border-paper-200 dark:border-stone-800 p-4 space-y-3">
-                {/* Live Workflow Status Badges */}
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <a
-                    href={ghUrls.releaseWorkflowUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center hover:opacity-90 transition-opacity"
-                    title="Open Release & Package workflow on GitHub Actions"
-                  >
-                    {badgeError.release ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 text-stone-700 dark:text-stone-300">
-                        <span>Release &amp; Package</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </span>
-                    ) : (
-                      <img
-                        src={ghUrls.releaseBadgeUrl}
-                        alt="Release & Package workflow status"
-                        className="h-5"
-                        onError={() => setBadgeError((prev) => ({ ...prev, release: true }))}
-                      />
-                    )}
-                  </a>
+            {(() => {
+              const effectiveRepo = githubRepo || normalizeGitHubRepo(repoInput) || 'planterra-labs/planterra';
+              const isConfigured = Boolean(githubRepo && normalizeGitHubRepo(githubRepo));
 
-                  <a
-                    href={ghUrls.ciWorkflowUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center hover:opacity-90 transition-opacity"
-                    title="Open CI workflow on GitHub Actions"
-                  >
-                    {badgeError.ci ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 text-stone-700 dark:text-stone-300">
-                        <span>CI Check</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </span>
-                    ) : (
-                      <img
-                        src={ghUrls.ciBadgeUrl}
-                        alt="CI workflow status"
-                        className="h-5"
-                        onError={() => setBadgeError((prev) => ({ ...prev, ci: true }))}
-                      />
-                    )}
-                  </a>
-                </div>
+              return (
+                <div className="rounded-xl bg-paper-100/90 dark:bg-stone-950/60 border border-paper-200 dark:border-stone-800 p-4 space-y-4">
+                  {/* Releases and Binary Packages (when configured) */}
+                  {ghUrls ? (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <a
+                          href={ghUrls.releaseWorkflowUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center hover:opacity-90 transition-opacity"
+                          title="Open Release & Package workflow on GitHub Actions"
+                        >
+                          {badgeError.release ? (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 text-stone-700 dark:text-stone-300">
+                              <span>Release &amp; Package</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </span>
+                          ) : (
+                            <img
+                              src={ghUrls.releaseBadgeUrl}
+                              alt="Release & Package workflow status"
+                              className="h-5"
+                              onError={() => setBadgeError((prev) => ({ ...prev, release: true }))}
+                            />
+                          )}
+                        </a>
 
-                {(badgeError.release || badgeError.ci) && (
-                  <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                    Badges appear automatically for public repositories once workflows have run.
-                  </p>
-                )}
+                        <a
+                          href={ghUrls.ciWorkflowUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center hover:opacity-90 transition-opacity"
+                          title="Open CI workflow on GitHub Actions"
+                        >
+                          {badgeError.ci ? (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono bg-white dark:bg-stone-800 border border-paper-300 dark:border-stone-700 text-stone-700 dark:text-stone-300">
+                              <span>CI Check</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </span>
+                          ) : (
+                            <img
+                              src={ghUrls.ciBadgeUrl}
+                              alt="CI workflow status"
+                              className="h-5"
+                              onError={() => setBadgeError((prev) => ({ ...prev, ci: true }))}
+                            />
+                          )}
+                        </a>
+                      </div>
 
-                {/* Release & Package Links */}
-                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-paper-200 dark:border-stone-800 text-xs">
-                  <a
-                    href={ghUrls.latestReleaseUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                    <span>Latest Release</span>
-                    <ExternalLink className="w-3 h-3 opacity-60" />
-                  </a>
-                  <a
-                    href={ghUrls.releasesUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 transition-colors"
-                  >
-                    <span>All Releases</span>
-                    <ExternalLink className="w-3 h-3 opacity-60" />
-                  </a>
-                  <a
-                    href={ghUrls.packagesUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 transition-colors"
-                  >
-                    <Package className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                    <span>GHCR Image</span>
-                    <ExternalLink className="w-3 h-3 opacity-60" />
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => void handleCheckLatestRelease()}
-                    disabled={isCheckingRelease}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 transition-colors disabled:opacity-50 ml-auto"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isCheckingRelease ? 'animate-spin' : ''}`} />
-                    <span>{isCheckingRelease ? 'Checking…' : 'Load Downloads'}</span>
-                  </button>
-                </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-paper-200 dark:border-stone-800 text-xs">
+                        <a
+                          href={ghUrls.latestReleaseUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                          <span>Latest Release</span>
+                          <ExternalLink className="w-3 h-3 opacity-60" />
+                        </a>
+                        <a
+                          href={ghUrls.releasesUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 transition-colors"
+                        >
+                          <span>All Releases</span>
+                          <ExternalLink className="w-3 h-3 opacity-60" />
+                        </a>
+                        <a
+                          href={ghUrls.packagesUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 text-stone-800 dark:text-stone-200 transition-colors"
+                        >
+                          <Package className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                          <span>GHCR Image</span>
+                          <ExternalLink className="w-3 h-3 opacity-60" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => void handleCheckLatestRelease()}
+                          disabled={isCheckingRelease}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 transition-colors disabled:opacity-50 ml-auto"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isCheckingRelease ? 'animate-spin' : ''}`} />
+                          <span>{isCheckingRelease ? 'Checking…' : 'Load Downloads'}</span>
+                        </button>
+                      </div>
 
-                {releaseError && (
-                  <p role="alert" className="text-[11px] text-amber-800 dark:text-amber-300">
-                    {releaseError}
-                  </p>
-                )}
+                      {releaseError && (
+                        <p role="alert" className="text-[11px] text-amber-800 dark:text-amber-300">
+                          {releaseError}
+                        </p>
+                      )}
 
-                {latestRelease ? (
-                  <div className="pt-2 border-t border-paper-200 dark:border-stone-800 space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <a
-                        href={latestRelease.htmlUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="font-semibold text-stone-900 dark:text-stone-100 hover:underline flex items-center gap-1.5"
-                      >
-                        <span className="font-mono text-emerald-700 dark:text-emerald-400">{latestRelease.tagName}</span>
-                        <span className="truncate">{latestRelease.name !== latestRelease.tagName ? latestRelease.name : ''}</span>
-                      </a>
-                      {latestRelease.publishedAt && (
-                        <span className="text-[11px] text-stone-500 dark:text-stone-400 shrink-0">
-                          {new Date(latestRelease.publishedAt).toLocaleDateString()}
-                        </span>
+                      {latestRelease && (
+                        <div className="pt-2 border-t border-paper-200 dark:border-stone-800 space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <a
+                              href={latestRelease.htmlUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-semibold text-stone-900 dark:text-stone-100 hover:underline flex items-center gap-1.5"
+                            >
+                              <span className="font-mono text-emerald-700 dark:text-emerald-400">{latestRelease.tagName}</span>
+                              <span className="truncate">{latestRelease.name !== latestRelease.tagName ? latestRelease.name : ''}</span>
+                            </a>
+                            {latestRelease.publishedAt && (
+                              <span className="text-[11px] text-stone-500 dark:text-stone-400 shrink-0">
+                                {new Date(latestRelease.publishedAt).toLocaleDateString()}
+                              </span>
+                            )}
+                          </div>
+                          {latestRelease.assets.length > 0 ? (
+                            <div className="grid grid-cols-1 gap-1.5 max-h-40 overflow-y-auto">
+                              {latestRelease.assets.map((asset) => (
+                                <a
+                                  key={asset.name}
+                                  href={asset.downloadUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-paper-200 dark:border-stone-800 hover:border-emerald-500 text-[11px] transition-colors"
+                                >
+                                  <span className="font-mono text-stone-800 dark:text-stone-200 truncate">{asset.name}</span>
+                                  <span className="text-stone-500 dark:text-stone-400 font-mono shrink-0">{formatAssetSize(asset.size)}</span>
+                                </a>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                              No binary assets attached to {latestRelease.tagName} yet.
+                            </p>
+                          )}
+                        </div>
                       )}
                     </div>
-                    {latestRelease.assets.length > 0 ? (
-                      <div className="grid grid-cols-1 gap-1.5 max-h-40 overflow-y-auto">
-                        {latestRelease.assets.map((asset) => (
-                          <a
-                            key={asset.name}
-                            href={asset.downloadUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-paper-200 dark:border-stone-800 hover:border-emerald-500 text-[11px] transition-colors"
-                          >
-                            <span className="font-mono text-stone-800 dark:text-stone-200 truncate">{asset.name}</span>
-                            <span className="text-stone-500 dark:text-stone-400 font-mono shrink-0">{formatAssetSize(asset.size)}</span>
-                          </a>
-                        ))}
+                  ) : (
+                    <div className="p-3 bg-paper-200/40 dark:bg-stone-900/40 rounded-lg text-xs text-stone-600 dark:text-stone-400 flex items-center justify-between gap-2">
+                      <span>No repository saved yet. Badges below preview against <code className="font-mono text-emerald-700 dark:text-emerald-400">{effectiveRepo}</code>.</span>
+                    </div>
+                  )}
+
+                  {/* Live Workflow Status Monitor */}
+                  <div className="pt-3 border-t border-paper-200 dark:border-stone-800 space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <div className="text-xs font-semibold text-stone-900 dark:text-stone-100 flex items-center gap-1.5">
+                          <Activity className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                          <span>Live Workflow Status Monitor</span>
+                        </div>
+                        <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5">
+                          Real-time status badges with 1-click Markdown &amp; HTML copy for your README.
+                        </p>
                       </div>
-                    ) : (
-                      <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                        No binary assets attached to {latestRelease.tagName} yet.
-                      </p>
-                    )}
+                      <button
+                        type="button"
+                        disabled={isRefreshingMonitor}
+                        onClick={() => {
+                          setIsRefreshingMonitor(true);
+                          setStatusPollNonce(Date.now());
+                          setTimeout(() => setIsRefreshingMonitor(false), 600);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium text-stone-700 dark:text-stone-300 bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border border-paper-300 dark:border-stone-700 transition-colors disabled:opacity-60"
+                        title="Force re-fetch of workflow status badges from GitHub CDN"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${isRefreshingMonitor ? 'animate-spin text-emerald-600' : ''}`} />
+                        <span>{isRefreshingMonitor ? 'Polling…' : 'Poll Statuses'}</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2">
+                      {STANDARD_WORKFLOWS.map((wf) => {
+                        const badgeSrc = buildWorkflowBadgeUrl(effectiveRepo, { workflow: wf.file, style: 'flat' }, statusPollNonce);
+                        const actionUrl = buildWorkflowActionUrl(effectiveRepo, wf.file);
+                        const wfSnippets = buildWorkflowSnippets(effectiveRepo, { workflow: wf.file, label: wf.defaultLabel });
+                        const mdKey = `${wf.file}-md`;
+                        const htmlKey = `${wf.file}-html`;
+
+                        return (
+                          <div
+                            key={wf.file}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-white dark:bg-stone-900 border border-paper-200 dark:border-stone-800 text-xs shadow-xs"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-semibold text-stone-900 dark:text-stone-100">{wf.name}</span>
+                                <code className="text-[10px] font-mono text-stone-500 dark:text-stone-400 bg-paper-100 dark:bg-stone-950 px-1.5 py-0.5 rounded border border-paper-200 dark:border-stone-800">
+                                  {wf.file}
+                                </code>
+                              </div>
+                              <p className="text-[11px] text-stone-500 dark:text-stone-400 line-clamp-1">{wf.description}</p>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0 flex-wrap sm:flex-nowrap">
+                              {/* Live Badge Preview */}
+                              <div className="p-1 px-1.5 bg-paper-100 dark:bg-stone-950 rounded-lg border border-paper-200 dark:border-stone-800 shrink-0">
+                                <img
+                                  src={badgeSrc}
+                                  alt={`${wf.name} workflow status badge`}
+                                  className="h-5"
+                                  loading="eager"
+                                />
+                              </div>
+
+                              {/* GitHub Actions Runs Link */}
+                              <a
+                                href={actionUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 transition-colors"
+                                title="Open workflow runs in GitHub Actions"
+                              >
+                                <span>Runs</span>
+                                <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+
+                              {/* 1-Click Markdown Copy */}
+                              <button
+                                type="button"
+                                onClick={() => handleCopySnippet(wfSnippets.markdown, mdKey)}
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
+                                  copiedSnippetKey === mdKey
+                                    ? 'bg-emerald-50 border-emerald-300 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-700 dark:text-emerald-300'
+                                    : 'bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border-paper-300 dark:border-stone-700 text-stone-700 dark:text-stone-300'
+                                }`}
+                                title="Copy Markdown badge for README.md"
+                              >
+                                {copiedSnippetKey === mdKey ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                    <span>Copied MD</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3 opacity-70" />
+                                    <span>Copy MD</span>
+                                  </>
+                                )}
+                              </button>
+
+                              {/* 1-Click HTML Copy */}
+                              <button
+                                type="button"
+                                onClick={() => handleCopySnippet(wfSnippets.html, htmlKey)}
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
+                                  copiedSnippetKey === htmlKey
+                                    ? 'bg-emerald-50 border-emerald-300 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-700 dark:text-emerald-300'
+                                    : 'bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 border-paper-300 dark:border-stone-700 text-stone-700 dark:text-stone-300'
+                                }`}
+                                title="Copy HTML badge for README.md"
+                              >
+                                {copiedSnippetKey === htmlKey ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                    <span>Copied HTML</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Code2 className="w-3 h-3 opacity-70" />
+                                    <span>Copy HTML</span>
+                                  </>
+                                )}
+                              </button>
+
+                              {/* Customize Button */}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setBadgeWorkflowPreset(wf.file as any);
+                                  setBadgeLabel(wf.defaultLabel);
+                                }}
+                                className="px-2 py-1 rounded text-[11px] font-medium text-stone-600 dark:text-stone-300 hover:bg-paper-200 dark:hover:bg-stone-800 transition-colors"
+                                title="Configure badge parameters in the customizer below"
+                              >
+                                Customize
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                ) : (
-                  <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                    Deliverables: macOS (<code className="font-mono">planterra-{APP_VERSION}.dmg</code>, <code className="font-mono">.app.tar.gz</code>), Windows (<code className="font-mono">planterra-{APP_VERSION}-setup.exe</code>, <code className="font-mono">.msi</code>), Linux (<code className="font-mono">.AppImage</code>, <code className="font-mono">.deb</code>, <code className="font-mono">.rpm</code>), Web (<code className="font-mono">.tar.gz</code>), and <code className="font-mono">SHA256SUMS.txt</code>.
-                  </p>
-                )}
-              </div>
-            ) : (
-              <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                No repository linked yet. Save your <code className="font-mono">owner/repo</code> above to enable live workflow badges, download links, and changelog compare URLs in exported release notes.
-              </p>
-            )}
+
+                  {/* Customizable Workflow Badge Generator & Live Preview */}
+                  <div className="pt-3 border-t border-paper-200 dark:border-stone-800 space-y-3.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <div className="text-xs font-semibold text-stone-900 dark:text-stone-100 flex items-center gap-1.5">
+                          <Code2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                          <span>Customizable Workflow Badge Generator</span>
+                        </div>
+                        <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5">
+                          Customize style, branch, and event triggers with live SVG preview and instant 1-click README integration.
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Filter & Target Controls */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] text-stone-500 dark:text-stone-400 mb-1">Workflow Target</label>
+                        <select
+                          value={badgeWorkflowPreset}
+                          onChange={(e) => setBadgeWorkflowPreset(e.target.value as any)}
+                          className="w-full px-2.5 py-1.5 bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                        >
+                          <option value="release-and-package.yml">Release &amp; Package (release-and-package.yml)</option>
+                          <option value="ci.yml">CI Verification (ci.yml)</option>
+                          <option value="pages.yml">GitHub Pages (pages.yml)</option>
+                          <option value="custom">Custom workflow file…</option>
+                        </select>
+                      </div>
+
+                      {badgeWorkflowPreset === 'custom' && (
+                        <div>
+                          <label className="block text-[11px] text-stone-500 dark:text-stone-400 mb-1">Custom Workflow File</label>
+                          <input
+                            type="text"
+                            value={badgeCustomWorkflow}
+                            onChange={(e) => setBadgeCustomWorkflow(e.target.value)}
+                            placeholder="e.g. docker-build.yml"
+                            className="w-full px-2.5 py-1.5 bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500 font-mono"
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-[11px] text-stone-500 dark:text-stone-400 mb-1">Branch Filter</label>
+                        <select
+                          value={badgeBranchPreset}
+                          onChange={(e) => setBadgeBranchPreset(e.target.value as any)}
+                          className="w-full px-2.5 py-1.5 bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                        >
+                          <option value="">All Branches (default)</option>
+                          <option value="main">main</option>
+                          <option value="master">master</option>
+                          <option value="release">release</option>
+                          <option value="dev">dev</option>
+                          <option value="custom">Custom branch…</option>
+                        </select>
+                      </div>
+
+                      {badgeBranchPreset === 'custom' && (
+                        <div>
+                          <label className="block text-[11px] text-stone-500 dark:text-stone-400 mb-1">Custom Branch Name</label>
+                          <input
+                            type="text"
+                            value={badgeCustomBranch}
+                            onChange={(e) => setBadgeCustomBranch(e.target.value)}
+                            placeholder="e.g. feature/desktop-v2"
+                            className="w-full px-2.5 py-1.5 bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500 font-mono"
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-[11px] text-stone-500 dark:text-stone-400 mb-1">Badge Style</label>
+                        <select
+                          value={badgeStyle}
+                          onChange={(e) => setBadgeStyle(e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                        >
+                          <option value="flat">flat (standard)</option>
+                          <option value="flat-square">flat-square</option>
+                          <option value="for-the-badge">for-the-badge (bold caps)</option>
+                          <option value="plastic">plastic</option>
+                          <option value="social">social</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-stone-500 dark:text-stone-400 mb-1">Event Trigger (optional)</label>
+                        <select
+                          value={badgeEvent}
+                          onChange={(e) => setBadgeEvent(e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                        >
+                          <option value="">Any Event</option>
+                          <option value="push">push</option>
+                          <option value="pull_request">pull_request</option>
+                          <option value="workflow_dispatch">workflow_dispatch</option>
+                          <option value="release">release</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-stone-500 dark:text-stone-400 mb-1">Custom Label (optional)</label>
+                        <input
+                          type="text"
+                          value={badgeLabel}
+                          onChange={(e) => setBadgeLabel(e.target.value)}
+                          placeholder="e.g. Build or Desktop v0.1"
+                          className="w-full px-2.5 py-1.5 bg-white dark:bg-stone-900 border border-paper-300 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Live Badge Preview & One-Click Copy Toolbar */}
+                    {(() => {
+                      const activeWorkflow = badgeWorkflowPreset === 'custom'
+                        ? (badgeCustomWorkflow.trim() || 'release-and-package.yml')
+                        : badgeWorkflowPreset;
+                      const activeBranch = badgeBranchPreset === 'custom'
+                        ? badgeCustomBranch.trim()
+                        : badgeBranchPreset;
+                      const options: WorkflowBadgeOptions = {
+                        workflow: activeWorkflow,
+                        branch: activeBranch || undefined,
+                        event: badgeEvent.trim() || undefined,
+                        style: badgeStyle,
+                        label: badgeLabel.trim() || undefined,
+                      };
+                      const snippets = buildWorkflowSnippets(effectiveRepo, options);
+                      const allBadgesMd = buildReadmeBadgeBlock(effectiveRepo, undefined, 'markdown');
+                      const allBadgesHtml = buildReadmeBadgeBlock(effectiveRepo, undefined, 'html');
+
+                      const snippetText =
+                        badgeSnippetFormat === 'markdown'
+                          ? snippets.markdown
+                          : badgeSnippetFormat === 'html'
+                            ? snippets.html
+                            : badgeSnippetFormat === 'all-md'
+                              ? allBadgesMd
+                              : badgeSnippetFormat === 'all-html'
+                                ? allBadgesHtml
+                                : snippets.rawUrl;
+
+                      return (
+                        <div className="p-4 bg-paper-200/50 dark:bg-stone-900/90 rounded-xl border border-paper-300 dark:border-stone-800 space-y-3.5">
+                          {/* Live Preview Container with Light/Dark README Theme Toggle */}
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-3 flex-wrap">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-semibold text-stone-900 dark:text-stone-100">
+                                  Live Workflow Badge Preview:
+                                </span>
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-paper-100 dark:bg-stone-950 text-stone-600 dark:text-stone-400 border border-paper-200 dark:border-stone-800">
+                                  {activeWorkflow}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[10px] text-stone-500 dark:text-stone-400">README Theme:</span>
+                                <div className="inline-flex rounded-lg p-0.5 bg-paper-100 dark:bg-stone-950 border border-paper-300 dark:border-stone-800 text-[10px] font-medium">
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewTheme('light')}
+                                    className={`px-2 py-0.5 rounded transition-colors ${
+                                      previewTheme === 'light'
+                                        ? 'bg-white text-stone-900 shadow-xs'
+                                        : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                                    }`}
+                                  >
+                                    Light README
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewTheme('dark')}
+                                    className={`px-2 py-0.5 rounded transition-colors ${
+                                      previewTheme === 'dark'
+                                        ? 'bg-stone-800 text-stone-100 shadow-xs'
+                                        : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                                    }`}
+                                  >
+                                    Dark README
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Live Badge Preview Canvas */}
+                            <div
+                              className={`p-4 rounded-xl border transition-colors flex flex-col sm:flex-row items-center justify-between gap-3 ${
+                                previewTheme === 'dark'
+                                  ? 'bg-[#0d1117] border-[#30363d] text-[#c9d1d9]'
+                                  : 'bg-white border-paper-300 text-stone-900'
+                              }`}
+                            >
+                              <div className="flex items-center gap-3">
+                                <a
+                                  href={snippets.actionUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center hover:opacity-90 transition-opacity"
+                                  title="Test clicking badge destination (GitHub Actions runs)"
+                                >
+                                  <img
+                                    src={snippets.badgeUrl}
+                                    alt="Generated workflow badge preview"
+                                    className="h-6 max-w-full drop-shadow-xs"
+                                    loading="eager"
+                                  />
+                                </a>
+                                <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                                  previewTheme === 'dark'
+                                    ? 'bg-[#161b22] border-[#30363d] text-[#8b949e]'
+                                    : 'bg-stone-50 border-stone-200 text-stone-500'
+                                }`}>
+                                  Actions SVG
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-2 text-xs">
+                                <a
+                                  href={snippets.actionUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className={`inline-flex items-center gap-1 hover:underline text-[11px] ${
+                                    previewTheme === 'dark' ? 'text-[#58a6ff]' : 'text-emerald-700'
+                                  }`}
+                                >
+                                  <span>View Action Runs</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Dedicated 1-Click Copy Buttons Toolbar for README Integration */}
+                          <div className="space-y-1.5 pt-1">
+                            <span className="block text-[11px] font-semibold text-stone-700 dark:text-stone-300">
+                              1-Click README Integration:
+                            </span>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {/* One-Click Copy Markdown Button */}
+                              <button
+                                type="button"
+                                onClick={() => handleCopySnippet(snippets.markdown, 'btn-custom-md')}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-colors shadow-xs"
+                                title="Copy Markdown badge syntax for README.md"
+                              >
+                                {copiedSnippetKey === 'btn-custom-md' ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Copied Markdown!</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" />
+                                    <span>Copy Markdown</span>
+                                  </>
+                                )}
+                              </button>
+
+                              {/* One-Click Copy HTML Button */}
+                              <button
+                                type="button"
+                                onClick={() => handleCopySnippet(snippets.html, 'btn-custom-html')}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 font-semibold text-xs border border-paper-300 dark:border-stone-700 transition-colors shadow-xs"
+                                title="Copy HTML badge tag for README.md"
+                              >
+                                {copiedSnippetKey === 'btn-custom-html' ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                    <span className="text-emerald-700 dark:text-emerald-400">Copied HTML!</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Code2 className="w-3.5 h-3.5" />
+                                    <span>Copy HTML</span>
+                                  </>
+                                )}
+                              </button>
+
+                              {/* One-Click Copy All Badges (README Block) */}
+                              <button
+                                type="button"
+                                onClick={() => handleCopySnippet(allBadgesMd, 'btn-all-md')}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-paper-200/80 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-300 font-medium text-xs border border-paper-300 dark:border-stone-700 transition-colors"
+                                title="Copy all 3 standard badges in one Markdown block for your README header"
+                              >
+                                {copiedSnippetKey === 'btn-all-md' ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                    <span className="text-emerald-700 dark:text-emerald-400 font-semibold">Copied README Block!</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <FileText className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400" />
+                                    <span>Copy All Badges (MD Block)</span>
+                                  </>
+                                )}
+                              </button>
+
+                              {/* One-Click Copy Direct URL */}
+                              <button
+                                type="button"
+                                onClick={() => handleCopySnippet(snippets.rawUrl, 'btn-custom-url')}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-200 hover:bg-paper-200/70 dark:hover:bg-stone-800 transition-colors ml-auto"
+                                title="Copy raw SVG badge image URL"
+                              >
+                                {copiedSnippetKey === 'btn-custom-url' ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                    <span className="text-emerald-700 dark:text-emerald-400">Copied URL</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ExternalLink className="w-3 h-3 opacity-70" />
+                                    <span>Copy URL</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Code Inspector Tabs & Snippet Box */}
+                          <div className="space-y-1.5 pt-1">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-[11px] text-stone-500 dark:text-stone-400">Snippet Inspector:</span>
+                              <div className="flex items-center gap-1 text-[11px] flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setBadgeSnippetFormat('markdown')}
+                                  className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                                    badgeSnippetFormat === 'markdown'
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                                  }`}
+                                >
+                                  Markdown
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setBadgeSnippetFormat('html')}
+                                  className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                                    badgeSnippetFormat === 'html'
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                                  }`}
+                                >
+                                  HTML
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setBadgeSnippetFormat('all-md')}
+                                  className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                                    badgeSnippetFormat === 'all-md'
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                                  }`}
+                                >
+                                  README Block (MD)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setBadgeSnippetFormat('all-html')}
+                                  className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                                    badgeSnippetFormat === 'all-html'
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                                  }`}
+                                >
+                                  README Block (HTML)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setBadgeSnippetFormat('url')}
+                                  className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                                    badgeSnippetFormat === 'url'
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                                  }`}
+                                >
+                                  Direct URL
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="relative">
+                              <pre className="p-3 bg-white dark:bg-stone-950 rounded-xl border border-paper-300 dark:border-stone-800 text-[11px] font-mono text-stone-800 dark:text-stone-200 overflow-x-auto whitespace-pre-wrap break-all pr-24 leading-relaxed">
+                                {snippetText}
+                              </pre>
+                              <button
+                                type="button"
+                                onClick={() => handleCopySnippet(snippetText, 'code-box')}
+                                className="absolute right-2 top-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] transition-colors shadow-xs"
+                              >
+                                {copiedSnippetKey === 'code-box' ? (
+                                  <>
+                                    <Check className="w-3 h-3" />
+                                    <span>Copied!</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copy</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+              );
+            })()}
           </section>
         </div>
 
