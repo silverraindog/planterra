@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::State;
 
 struct AppState {
@@ -71,6 +71,35 @@ pub struct FetchedWebPageDto {
     pub crawled_urls: Vec<String>,
     #[serde(rename = "pagesCrawled")]
     pub pages_crawled: usize,
+}
+
+fn utc_now_rfc3339() -> String {
+    let total_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let days = (total_secs / 86_400) as i64;
+    let secs_of_day = total_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant's civil_from_days algorithm (days since 1970-01-01)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        year, m, d, hour, minute, second
+    )
 }
 
 fn encode_base64(input: &[u8]) -> String {
@@ -619,7 +648,7 @@ async fn fetch_web_url_native(url: String, max_pages: Option<u32>) -> Result<Fet
         title: root.title,
         text: bounded_text,
         char_count,
-        fetched_at: chrono::Utc::now().to_rfc3339(),
+        fetched_at: utc_now_rfc3339(),
         crawled_urls,
         pages_crawled,
     })
